@@ -600,6 +600,17 @@ def _catalog_action_tokens_accounted_for(raw_tokens: dict[str, int], reconciled_
     )
 
 
+def binary_score_source(ingest_data: dict[str, Any], raw_prob: float, final_prob: float) -> str:
+    if raw_prob == final_prob:
+        return "neural_calibrated"
+    if enforcement := ingest_data.get("semantic_verdict_enforcement"):
+        return enforcement["score_source"]
+    for source in ("anti_padding_subgraph_reconciliation", "ast_semantic_calibration", "navigation_semantic_calibration"):
+        if ingest_data.get(source, {}).get("applied"):
+            return source
+    return "adjusted"
+
+
 def _reconcile_semantic_verdict(
     ingest_data: dict[str, Any],
     logit: float,
@@ -1529,24 +1540,12 @@ class ForensicAttributionEngine:
                 ),
                 reverse=True,
             )
-            active_ast = [a for a in ast_attributions if (a.get("count") or 0) > 0] if not v3_evidence else []
-            top_tabs = tabular_attributions[:6]
             for rank_pos, idx in enumerate(ranked_indices[:6]):
                 rec = records[idx]
                 eid = str(rec.get("evidence_id", f"node:{idx}"))
-                sal = float(node_saliency[idx])
+                score = float(node_saliency[idx])
                 is_trig = bool(rec.get("is_threat_trigger"))
-                if is_trig and active_ast:
-                    ast_item = active_ast[rank_pos % len(active_ast)]
-                    target_tok = f"AST::{ast_item['token_type']}"
-                    score = max(sal, float(ast_item.get("raw_attention", 0.0)))
-                elif top_tabs and rank_pos < len(top_tabs):
-                    tab_item = top_tabs[rank_pos]
-                    target_tok = f"Tabular::{tab_item['feature_name']}"
-                    score = max(sal, min(1.0, abs(float(tab_item.get("attribution_score", 0.0)))))
-                else:
-                    target_tok = f"Structure::{rec.get('invoker', '/Root')}"
-                    score = sal
+                target_tok = f"Structure::{rec.get('invoker', '/Root')}"
                 if is_trig and (malware_prob or 0.0) >= 0.5:
                     tier = "Critical" if rank_pos < 2 else "Severe"
                 elif score >= 0.25:

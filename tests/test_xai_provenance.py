@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from pathlib import Path
 import io
 import math
+from pathlib import Path
 import sys
 from typing import Any
 
@@ -87,9 +87,10 @@ def test_onnx_reports_occlusion_and_keeps_unmeasured_saliency_unknown() -> None:
     assert coverage["nodes_measured"] == min(24, len(result.graph_nodes))
     assert coverage["tabular_features_measured"] <= 16
     assert coverage["tabular_features_total"] == 29
-    measured_nodes = {node["id"] for node in result.graph_nodes if node["xai_saliency"] is not None}
+    measured_nodes = {node["id"]: node["xai_saliency"] for node in result.graph_nodes if node["xai_saliency"] is not None}
     assert len(measured_nodes) == coverage["nodes_measured"]
-    assert all(row["node_id"] in measured_nodes for row in dossier["cross_attention_matrix"])
+    assert all(row["attention_score"] == measured_nodes[row["node_id"]] for row in dossier["cross_attention_matrix"])
+    assert all(row["target_token"].startswith("Structure::") for row in dossier["cross_attention_matrix"])
     assert all(row["attribution_score"] is not None for row in dossier["tabular_attributions"])
 
 

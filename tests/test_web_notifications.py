@@ -8,6 +8,8 @@ import re
 import shutil
 import subprocess
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_PATH = REPO_ROOT / "src/malpdf/web/templates/index.html"
 STATIC_DIR = REPO_ROOT / "src/malpdf/web/static"
@@ -93,7 +95,15 @@ def test_notification_displays_untrusted_subject_as_text_in_real_browser(tmp_pat
     assert attributes.get("data-review-literal-message") == "true"
 
 
-def test_held_email_is_not_labeled_safe_or_offered_as_clean_download(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "action, attachments, source, expected, hidden",
+    [
+        ("HELD_FOR_REVIEW", [], "uploaded_eml", "Cần kiểm tra thêm", "true"),
+        ("QUARANTINED_PASSWORD_LOCKED", [], "generated_from_pdf", "Đã cách ly tệp khóa mật khẩu", "false"),
+        ("QUARANTINED_ATTACHMENT", [{"disarmed": True}], "uploaded_eml", "Đã cách ly tệp đính kèm", "false"),
+    ],
+)
+def test_mail_result_uses_gateway_outcome_and_source(tmp_path, action, attachments, source, expected, hidden) -> None:
     ids = [
         "mail-tab-result-card",
         "mail-tab-res-subject",
@@ -106,9 +116,12 @@ def test_held_email_is_not_labeled_safe_or_offered_as_clean_download(tmp_path: P
     data = {
         "subject": "Needs review",
         "total_attachments": 1,
-        "malicious_attachments": 0,
-        "unavailable_attachments": 1,
-        "action_taken": "HELD_FOR_REVIEW",
+        "malicious_attachments": 0 if action == "QUARANTINED_PASSWORD_LOCKED" else 2,
+        "unavailable_attachments": int(action == "HELD_FOR_REVIEW"),
+        "action_taken": action,
+        "attachments": attachments,
+        "source": source,
+        "sender": "sender@local.invalid" if source == "generated_from_pdf" else "verified@example.test",
         "eml_job_id": "held-email",
     }
     page = (
@@ -120,12 +133,19 @@ def test_held_email_is_not_labeled_safe_or_offered_as_clean_download(tmp_path: P
         + json.dumps(data)
         + ");"
         + "document.documentElement.setAttribute('data-review-badge',document.getElementById('mail-tab-action-badge').innerText);"
+        + "document.documentElement.setAttribute('data-review-sender',document.getElementById('mail-tab-res-sender').innerText);"
+        + "document.documentElement.setAttribute('data-review-threats',document.getElementById('mail-tab-res-threats').innerText);"
         + "document.documentElement.setAttribute('data-review-download-hidden',String(document.getElementById('btn-mail-tab-download-eml').classList.contains('hidden')));"
         + "</script></body></html>"
     )
     attributes = _browser_attributes(tmp_path, page)
-    assert attributes.get("data-review-badge") == "Cần kiểm tra thêm"
-    assert attributes.get("data-review-download-hidden") == "true"
+    assert attributes.get("data-review-badge") == expected
+    assert attributes.get("data-review-download-hidden") == hidden
+    assert attributes.get("data-review-sender") == (
+        "Tạo từ PDF" if source == "generated_from_pdf" else data["sender"]
+    )
+    if action == "QUARANTINED_ATTACHMENT":
+        assert "Đã làm sạch 1 tệp" in attributes["data-review-threats"]
 
 
 def test_scan_guidance_distinguishes_warnings_and_unresolved_results(tmp_path: Path) -> None:

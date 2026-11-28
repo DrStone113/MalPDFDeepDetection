@@ -2449,7 +2449,7 @@ class InstantPDFIngestion:
         raw_tokens, evasion_unpack_audit = _recover_hidden_evasion_tokens(data, _scan_scanner_raw_tokens(data))
         raw_entropy = _shannon_entropy(data)
         header_pos = data.find(b"%PDF-")
-        pdf_version = "1.7"
+        pdf_version = None
         if header_pos >= 0 and len(data) >= header_pos + 8:
             ver_candidate = data[header_pos + 5 : header_pos + 8].decode("ascii", errors="ignore")
             if re.match(r"^\d\.\d$", ver_candidate):

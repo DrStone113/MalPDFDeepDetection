@@ -556,7 +556,10 @@ def test_web_cdr_rescan_stateless_and_scan_assessment_contract(
     assert a_out[0] == {
         "tone": "clear",
         "title": "Không tìm thấy dấu hiệu nguy hiểm",
-        "guidance": "Đã kiểm tra cấu trúc PDF, luồng dữ liệu và 8 nhóm dấu hiệu tĩnh. Bạn có thể mở đọc tài liệu bình thường.",
+        "guidance": (
+            "Đã kiểm tra cấu trúc PDF, luồng dữ liệu và "
+            f"{len(rescan['threat_taxonomy']['ml_label_predictions'])} nhóm dấu hiệu tĩnh."
+        ),
     }
     assert a_out[1]["tone"] == "caution"
     assert a_out[1]["title"] == "Cần lưu ý trước khi mở tệp"

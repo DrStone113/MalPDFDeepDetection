@@ -135,6 +135,26 @@ def test_explanation_does_not_invent_exploits_or_safety_certification(verdict: s
         assert unsupported_claim not in serialized
 
 
+def test_report_preserves_model_and_policy_score_sources() -> None:
+    scan = {
+        "file_name": "reviewed.pdf",
+        "verdict": "MALICIOUS",
+        "malware_probability": 0.65,
+        "raw_model_probability": 0.10,
+        "score_source": "policy_fusion",
+        "decision_threshold": 0.50,
+        "pages_count": 1,
+    }
+    explainer = AIThreatExplainer()
+    explanation = explainer.explain_threat(scan)
+    detail = explanation["danger_analysis"][0]["detail"]
+    assert "10.00%" in detail and "65.00%" in detail
+    assert explanation["llm_compact_context"]["score_source"] == "policy_fusion"
+    assert explanation["llm_compact_context"]["raw_model_probability_pct"] == 10.0
+    assert explanation["llm_compact_context"]["pdf_version"] is None
+    assert "10.00%" in explainer.answer_question(scan, "Vì sao PDF nguy hiểm?")
+
+
 def test_health_does_not_claim_readiness_without_loaded_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     web = importlib.import_module("malpdf.web.app")
     monkeypatch.setattr(web.scanner, "weights_loaded", False)

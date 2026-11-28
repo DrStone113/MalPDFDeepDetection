@@ -906,27 +906,27 @@ class ThreatTaxonomyClassifier:
                 summary_vi = str(uri_pred["evidence"])
             else:
                 threat_label = "HEUR:Trojan.PDF.StructuralAnomaly"
-                threat_title_vi = "Điểm mô hình vượt ngưỡng cảnh báo"
+                threat_title_vi = "Điểm kết luận vượt ngưỡng cảnh báo"
                 threat_categories = ["trojan", "structural-evasion"]
                 categories_vi = [{"code": "structural-evasion", "label_vi": "Cấu trúc PDF bất thường"}]
                 family_labels = ["pdfheur", "gnn-structural"]
                 families_vi = [{"code": "gnn-structural", "label_vi": f"Cấu trúc bất thường ({prob_val * 100:.0f}%)"}]
                 severity = "HIGH"
                 summary_vi = (
-                    f"Điểm mô hình {prob_val * 100:.2f}%. "
-                    "Phân tích tĩnh chưa ghi nhận dấu hiệu cụ thể nào trong 8 nhóm kiểm tra."
+                    f"Điểm kết luận {prob_val * 100:.2f}%. "
+                    f"Phân tích tĩnh chưa ghi nhận dấu hiệu cụ thể nào trong {len(analyzer_detections)} nhóm kiểm tra."
                 )
         else:
             threat_label = "Clean.PDF.Verified" if verdict == "BENIGN" else "Analysis.Unavailable"
             threat_title_vi = (
-                "Điểm mô hình dưới ngưỡng cảnh báo" if verdict == "BENIGN" else "Chưa có điểm đánh giá tệp"
+                "Điểm kết luận dưới ngưỡng cảnh báo" if verdict == "BENIGN" else "Chưa có điểm đánh giá tệp"
             )
             threat_categories = []
             categories_vi = []
             family_labels = []
             families_vi = []
             severity = "SAFE" if verdict == "BENIGN" else "UNAVAILABLE"
-            summary_vi = "Phân tích tĩnh chưa ghi nhận dấu hiệu cụ thể nào trong 8 nhóm kiểm tra."
+            summary_vi = f"Phân tích tĩnh chưa ghi nhận dấu hiệu cụ thể nào trong {len(analyzer_detections)} nhóm kiểm tra."
 
         if password_locked:
             warning = "PDF bị khóa bằng mật khẩu. Cấu trúc và nội dung bên trong chưa được kiểm tra."

@@ -146,6 +146,7 @@ def _gateway_record(rep: EmailInspectionReport, msg_id: str, subject: str, fallb
         "subject": subject,
         "sender": rep.sender.split("@")[0],
         "sender_full": rep.sender,
+        "source": rep.source,
         "recipient": rep.recipient,
         "attachment": att_label,
         "sha256": primary.sha256 if primary else "",
@@ -595,7 +596,7 @@ def _wrap_pdf_bytes_as_rfc822_eml(pdf_bytes: bytes, pdf_filename: str) -> bytes:
     return msg.as_bytes()
 
 
-def _process_and_store_eml(raw_eml_bytes: bytes, filename: str) -> dict[str, Any]:
+def _process_and_store_eml(raw_eml_bytes: bytes, filename: str, source: str) -> dict[str, Any]:
     job_id = f"eml-{int(time.time())}-{hashlib.sha256(raw_eml_bytes).hexdigest()[:8]}"
     gateway = MailGatewayFilter(
         scanner_engine=scanner,
@@ -604,6 +605,7 @@ def _process_and_store_eml(raw_eml_bytes: bytes, filename: str) -> dict[str, Any
         device=str(scanner.device),
     )
     sanitized_eml_bytes, report = gateway.process_email_bytes(raw_eml_bytes)
+    report.source = source
     current_session().eml_store[job_id] = (sanitized_eml_bytes, report)
     current_session().store.record_audit(
         "EML_INSPECTION",
@@ -612,12 +614,17 @@ def _process_and_store_eml(raw_eml_bytes: bytes, filename: str) -> dict[str, Any
             "filename": filename,
             "file_name": filename,
             "subject": report.subject,
-            "sender": report.sender,
+            "sender": report.sender if source == "uploaded_eml" else None,
+            "source": source,
             "verdict": "UNAVAILABLE"
             if report.unavailable_attachments
             else "MALICIOUS"
             if report.malicious_attachments > 0
-            else "BENIGN",
+            else "UNAVAILABLE"
+            if report.action_taken == "QUARANTINED_PASSWORD_LOCKED"
+            else "BENIGN"
+            if report.total_attachments
+            else "NOT_SCANNED",
             "attachments_count": report.total_attachments,
             "malicious_count": report.malicious_attachments,
             "latency_ms": report.processing_latency_ms,
@@ -628,15 +635,10 @@ def _process_and_store_eml(raw_eml_bytes: bytes, filename: str) -> dict[str, Any
     rep_dict["eml_job_id"] = job_id
     rep_dict["filename"] = filename
     rep_dict["has_sanitized_eml"] = report.unavailable_attachments == 0
-    rep_dict["action"] = (
-        "HELD_FOR_REVIEW"
-        if report.unavailable_attachments
-        else report.action_taken
-        if report.action_taken == "QUARANTINED_PASSWORD_LOCKED"
-        else "SANITIZED_ATTACHMENT"
-        if report.malicious_attachments > 0
-        else "DELIVERED_CLEAN"
-    )
+    rep_dict["action"] = {
+        "DISARMED_AND_QUARANTINED": "SANITIZED_ATTACHMENT",
+        "PASSED": "DELIVERED_CLEAN",
+    }.get(report.action_taken, report.action_taken)
     return rep_dict
 
 
@@ -648,11 +650,10 @@ async def inspect_eml_file(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = Path(file.filename or "inbound_email.eml").name
     if PDF_MAGIC in raw_bytes[:PDF_MAGIC_SEARCH_WINDOW] and b"Content-Type:" not in raw_bytes[:1024]:
         raw_eml_bytes = _wrap_pdf_bytes_as_rfc822_eml(raw_bytes, filename)
-        eml_filename = f"{Path(filename).stem}.eml"
-    else:
-        raw_eml_bytes = raw_bytes
-        eml_filename = filename
-    return await run_in_threadpool(_process_and_store_eml, raw_eml_bytes, eml_filename)
+        return await run_in_threadpool(
+            _process_and_store_eml, raw_eml_bytes, f"{Path(filename).stem}.eml", "generated_from_pdf"
+        )
+    return await run_in_threadpool(_process_and_store_eml, raw_bytes, filename, "uploaded_eml")
 
 
 @app.post("/api/gateway/inspect-job")
@@ -661,7 +662,7 @@ async def inspect_staged_job_as_eml(scan_id: str | None = None) -> dict[str, Any
     job = _get_active_or_latest_job(scan_id)
     raw_eml_bytes = _wrap_pdf_bytes_as_rfc822_eml(job.raw_bytes, job.file_name)
     eml_filename = f"{Path(job.file_name).stem}.eml"
-    return await run_in_threadpool(_process_and_store_eml, raw_eml_bytes, eml_filename)
+    return await run_in_threadpool(_process_and_store_eml, raw_eml_bytes, eml_filename, "generated_from_pdf")
 
 
 @app.get("/api/gateway/download/eml/{job_id}")

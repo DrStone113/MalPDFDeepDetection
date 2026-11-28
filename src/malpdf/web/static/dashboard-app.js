@@ -14,6 +14,8 @@ import {
   formatBytesVi,
   icon as iconNode,
   initTrustedTypes,
+  mailOutcome,
+  mailSenderOrSource,
   prefersReducedMotion,
   renderEMLInspectionResult,
   scanAssessment,
@@ -346,10 +348,9 @@ async function compressScanUpload(file, signal) {
 
 async function handleFileSelect(file) {
   if (!file) return null;
-  if (file.size > appState.maxUploadBytes) {
-    const limitMb = Math.max(1, Math.round(appState.maxUploadBytes / (1024 * 1024)));
+  if (appState.maxUploadBytes !== null && file.size > appState.maxUploadBytes) {
     showToast(
-      `Tệp "${file.name}" (${formatBytesVi(file.size)}) vượt quá giới hạn tối đa ${limitMb} MB.`,
+      `Tệp "${file.name}" (${formatBytesVi(file.size)}) vượt quá giới hạn tải lên (${formatBytesVi(appState.maxUploadBytes)}).`,
       "error",
       5000,
     );
@@ -596,7 +597,7 @@ async function handleFileSelect(file) {
   }
 }
 
-let _analyzerBtnBaseLabel = "Xem chi tiết 8 nhóm kiểm tra";
+let _analyzerBtnBaseLabel = "Xem chi tiết nhóm kiểm tra";
 
 function toggleAnalyzerGrid() {
   const wrap = document.getElementById("tax-analyzers-wrap");
@@ -994,13 +995,19 @@ function renderScanResult(data, cdrAudit = null) {
   const thrPct = Number.isFinite(data.decision_threshold) ? Number((data.decision_threshold * 100).toFixed(2)) : null;
   const thrLabelEl = document.getElementById("card-threshold-label");
   if (thrLabelEl) {
-    thrLabelEl.textContent = thrPct === null ? "Chưa có ngưỡng" : `Ngưỡng nguy hiểm ${thrPct}%`;
+    thrLabelEl.textContent = thrPct === null ? "Chưa có ngưỡng" : `Ngưỡng cảnh báo ${thrPct}%`;
   }
   document.getElementById("card-confidence").textContent = _confidenceVi(data.confidence);
 
   const probPct = Number.isFinite(data.malware_probability)
     ? Number((data.malware_probability * 100).toFixed(2))
     : null;
+  const rawScore = document.getElementById("card-model-score");
+  const adjusted = data.score_source && data.score_source !== "neural_calibrated";
+  rawScore.textContent = adjusted && Number.isFinite(data.raw_model_probability)
+    ? `Điểm mô hình ban đầu: ${(data.raw_model_probability * 100).toFixed(2)}%`
+    : "";
+  rawScore.hidden = !rawScore.textContent;
   const probEl = document.getElementById("card-prob");
   probEl.className = isMal
     ? "text-3xl font-extrabold text-error font-mono num animate-pulse-subtle"
@@ -1177,7 +1184,7 @@ function renderScanResult(data, cdrAudit = null) {
   }
   renderThreatSnippet(data.forensic_dossier?.threat_scripts || [], data.forensic_dossier?.js_semantics || null);
   renderMitreCascade(data.forensic_dossier?.mitre_cascade || [], isMal);
-  renderCrossAttentionTable(data.forensic_dossier?.cross_attention_matrix || []);
+  renderComponentInfluence(data.forensic_dossier?.cross_attention_matrix, data.forensic_dossier?.xai_method);
 
   updateCDRBeforeCard(data, assessment);
 
@@ -1358,63 +1365,6 @@ function renderVerticalQueue(jobs) {
   });
 }
 
-const _AST_TOKEN_VI = {
-  Identifier: "Định danh / Tên biến hoặc hàm (Identifier)",
-  BlockStatement: "Khối lệnh ({...})",
-  ForStatement: "Vòng lặp for",
-  WhileStatement: "Vòng lặp while",
-  DoWhileStatement: "Vòng lặp do...while",
-  UpdateExpression: "Biểu thức cập nhật bộ đếm (i++)",
-  AssignmentExpression: "Biểu thức gán (=)",
-  CallExpression: "Lời gọi hàm (CallExpression)",
-  MemberExpression: "Truy cập thuộc tính đối tượng",
-  BinaryExpression: "Biểu thức hai ngôi (nối chuỗi / tính toán)",
-  VariableDeclaration: "Khai báo biến (var / let / const)",
-  VariableDeclarator: "Thành phần khai báo biến",
-  Literal: "Hằng giá trị chuỗi hoặc số",
-  ArrayExpression: "Khai báo mảng ([...])",
-  FunctionDeclaration: "Khai báo hàm",
-  FunctionExpression: "Biểu thức hàm",
-  ReturnStatement: "Lệnh return",
-  IfStatement: "Câu lệnh điều kiện (if)",
-  TryStatement: "Khối xử lý ngoại lệ (try/catch)",
-  NewExpression: "Khởi tạo đối tượng (new)",
-  ExpressionStatement: "Câu lệnh biểu thức",
-};
-
-const _TABULAR_FEATURE_VI = {
-  byte_image_file_encoded_ratio: "Tỷ lệ dữ liệu mã hóa trong tệp",
-  byte_image_file_persisted_ratio: "Mật độ lưu trữ luồng nhị phân",
-  stream_truncation_ratio: "Tỷ lệ cắt cụt luồng dữ liệu",
-  evasive_timeout_anomaly: "Bất thường liên quan thời gian thực thi",
-  flag_decompression_ratio_exceeded: "Tỷ lệ giải nén luồng vượt ngưỡng",
-  is_truncated_stream: "Luồng dữ liệu bị cắt ngang",
-  flag_spec_violation_flood: "Số lượng vi phạm cấu trúc PDF vượt ngưỡng",
-  flag_excessive_object_graph: "Số lượng đối tượng PDF vượt ngưỡng",
-  flag_ast_complexity_truncated: "Cây cú pháp JavaScript bị cắt theo giới hạn phân tích",
-  js_entropy: "Độ hỗn loạn chuỗi JavaScript (Entropy)",
-  raw_entropy: "Độ hỗn loạn byte toàn tệp (Entropy)",
-  PdfSize: "Dung lượng tổng thể tệp PDF",
-  file_size: "Dung lượng tệp PDF",
-  page_count: "Số trang tài liệu",
-  stream_count: "Số luồng dữ liệu (/Stream)",
-  object_count: "Tổng số đối tượng PDF",
-  xref_count: "Số bảng tham chiếu chéo (xref)",
-  trailer_count: "Số phần kết (trailer)",
-  startxref_count: "Số khóa startxref",
-  density_obj_stream_ratio: "Tỷ lệ đối tượng trên số luồng",
-  lexical_url_count: "Số URL xuất hiện trong nội dung thô",
-  lexical_js_keyword_hits: "Số từ khóa JavaScript trong tệp",
-  lexical_obfuscation_hits: "Số dấu hiệu làm rối chuỗi trong mã",
-  Pages: "Số lượng trang tài liệu",
-  JS: "Số khóa mã ngắn (/JS)",
-  JavaScript: "Số lượng kịch bản (/JavaScript)",
-  OpenAction: "Khóa tự chạy khi mở tệp (/OpenAction)",
-  AA: "Khóa hành động tự động (/AA)",
-  Launch: "Lệnh khởi chạy chương trình ngoài (/Launch)",
-  EmbeddedFiles: "Tệp đính kèm bên trong (/EmbeddedFiles)",
-};
-
 function _humanizeComponentSource(refRaw, roleRaw) {
   const ref = String(refRaw || "").trim();
   const role = String(roleRaw || "").trim();
@@ -1560,131 +1510,47 @@ function renderMitreCascade(stages, isMal) {
   });
 }
 
-function renderCrossAttentionTable(matrix) {
+function renderComponentInfluence(matrix, method) {
   const tbody = document.getElementById("cross-matrix-body");
   tbody.replaceChildren();
-  if (!matrix || matrix.length === 0) {
+  const source = {
+    occlusion: "Che đầu vào (ONNX)",
+    gradient_input: "Gradient đầu vào (PyTorch)",
+  }[method];
+  if (!matrix?.length || !source) {
     tbody.replaceChildren(
-      dom(
-        "tr",
-        {},
-        dom(
-          "td",
-          { colspan: 5, class: "p-4 text-center text-on-surface-variant text-xs" },
-          "Chưa ghi nhận điểm chú ý nổi bật nào từ mô hình cho tệp này.",
-        ),
-      ),
+      dom("tr", {}, dom("td", { colspan: 4, class: "p-4 text-center text-on-surface-variant text-xs" },
+        "Chưa có số đo ảnh hưởng của đối tượng.")),
     );
     return;
   }
-
-  const tierViMap = {
-    Critical: "Ảnh hưởng rất cao",
-    Severe: "Ảnh hưởng cao",
-    High: "Đáng chú ý",
-    Normal: "Bình thường",
-  };
-  matrix.forEach((r) => {
-    const tr = document.createElement("tr");
-    tr.className = "hover:bg-slate-50 transition";
-    const isCrit = r.impact_tier === "Critical";
-    const isSevere = r.impact_tier === "Severe";
-    const isHigh = r.impact_tier === "High";
-    const heatBadgeClass = isCrit
-      ? "px-2.5 py-0.5 rounded-md bg-red-50 text-error border border-red-200 font-bold text-[10px]"
-      : isSevere
-        ? "px-2.5 py-0.5 rounded-md bg-orange-50 text-orange-800 border border-orange-200 font-bold text-[10px]"
-        : isHigh
-          ? "px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10px]"
-          : "px-2.5 py-0.5 rounded-md bg-slate-100 text-on-surface-variant text-[10px]";
-
-    const srcInfo = _humanizeComponentSource(r.source_obj_ref, r.source_role);
-    let targetBadge = dom("span", { class: "font-semibold text-primary-container" }, r.target_token);
-    if (r.target_token?.startsWith("AST::")) {
-      const rawName = r.target_token.replace("AST::", "");
-      targetBadge = dom(
-        "span",
-        { class: "inline-flex items-center gap-1.5 flex-wrap" },
-        dom(
-          "span",
-          {
-            class:
-              "px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold border border-slate-200 shrink-0",
-          },
-          "Cú pháp JavaScript",
-        ),
-        dom("span", { class: "font-semibold text-slate-900 text-xs" }, _AST_TOKEN_VI[rawName] || rawName),
-      );
-    } else if (r.target_token?.startsWith("Tabular::")) {
-      const rawName = r.target_token.replace("Tabular::", "");
-      targetBadge = dom(
-        "span",
-        { class: "inline-flex items-center gap-1.5 flex-wrap" },
-        dom(
-          "span",
-          {
-            class:
-              "px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-800 text-[10px] font-bold border border-sky-200 shrink-0",
-          },
-          "Chỉ số tệp",
-        ),
-        dom(
-          "span",
-          { class: "font-semibold text-sky-950 text-xs" },
-          _TABULAR_FEATURE_VI[rawName] || rawName.replace(/_/g, " "),
-        ),
-      );
-    } else if (r.target_token?.startsWith("Structure::")) {
-      const rawName = r.target_token.replace("Structure::", "");
-      targetBadge = dom(
-        "span",
-        { class: "inline-flex items-center gap-1.5 flex-wrap" },
-        dom(
-          "span",
-          {
-            class:
-              "px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 text-[10px] font-bold border border-emerald-200 shrink-0",
-          },
-          "Liên kết PDF",
-        ),
-        dom("span", { class: "font-semibold text-emerald-950 text-xs" }, _formatAttackPathStepVi(rawName)),
-      );
-    }
-
-    const tierLabel = tierViMap[r.impact_tier] || r.impact_tier || "Bình thường";
-    const scorePct = `${((r.attention_score || 0) * 100).toFixed(1)}%`;
-
-    tr.replaceChildren(
+  for (const row of matrix) {
+    const info = _humanizeComponentSource(row.source_obj_ref, row.source_role);
+    const score = row.attention_score;
+    const tr = dom(
+      "tr",
+      { class: "hover:bg-slate-50 transition" },
       dom(
         "td",
         { class: "p-3 align-middle" },
-        dom("div", { class: "font-bold text-on-surface text-xs" }, srcInfo.title),
-        dom("div", { class: "text-[11px] text-on-surface-variant font-normal" }, srcInfo.sub),
+        dom("div", { class: "font-bold text-on-surface text-xs" }, info.title),
+        dom("div", { class: "text-[11px] text-on-surface-variant" }, info.sub),
       ),
-      dom("td", { class: "p-3 align-middle" }, targetBadge),
+      dom("td", { class: "p-3 align-middle" }, source),
       dom(
         "td",
-        {
-          class: `p-3 align-middle text-right font-bold font-mono num ${isCrit ? "text-error" : "text-on-surface-variant"}`,
-          dataset: { sortValue: r.attention_score || 0 },
-        },
-        scorePct,
+        { class: "p-3 text-right font-mono num", dataset: { sortValue: Number.isFinite(score) ? score : "" } },
+        Number.isFinite(score) ? `${(score * 100).toFixed(1)}%` : "--",
       ),
       dom(
         "td",
-        { class: "p-3 align-middle" },
-        dom("span", { class: `inline-flex items-center whitespace-nowrap ${heatBadgeClass}` }, tierLabel),
-      ),
-      dom(
-        "td",
-        { class: "p-3 align-middle text-right" },
+        { class: "p-3 text-right" },
         dom(
           "button",
           {
             type: "button",
-            dataset: { graphNode: r.node_id },
-            class:
-              "px-3 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-primary-container hover:text-white text-on-surface transition active:scale-95 whitespace-nowrap",
+            dataset: { graphNode: row.node_id },
+            class: "px-3 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-primary-container hover:text-white",
           },
           "Xem trên sơ đồ",
         ),
@@ -1692,7 +1558,7 @@ function renderCrossAttentionTable(matrix) {
     );
     labelTableCells(tbody, tr);
     tbody.appendChild(tr);
-  });
+  }
   resortActiveTable(tbody);
 }
 
@@ -1839,9 +1705,9 @@ function applyCDRAuditToUI(audit) {
   const cleanVerdictEl = document.getElementById("cdr-clean-verdict");
   if (cleanVerdictEl) {
     cleanVerdictEl.textContent = postMal
-      ? "Vẫn có cảnh báo từ mô hình"
+      ? "Điểm kiểm tra lại vượt ngưỡng"
       : postBenign
-        ? "Mô hình không cảnh báo"
+        ? "Điểm kiểm tra lại dưới ngưỡng"
         : "Chưa có kết quả quét lại";
     cleanVerdictEl.className = postMal
       ? "font-bold text-error text-right"
@@ -2112,21 +1978,14 @@ async function loadMailGatewayHistory() {
     for (const record of data.results) {
       const row = document.createElement("tr");
       row.className = "hover:bg-surface-container-low/50 transition";
-      const actionVi =
-        {
-          SANITIZED_ATTACHMENT: "Đã làm sạch tệp đính kèm",
-          DISARMED_AND_QUARANTINED: "Đã làm sạch tệp đính kèm",
-          DELIVERED_CLEAN: "Đã kiểm tra (không có PDF vượt ngưỡng)",
-          PASSED: "Đã kiểm tra (dưới ngưỡng)",
-          HELD_FOR_REVIEW: "Cần kiểm tra thêm",
-        }[record.action] || "Trạng thái khác";
+      const outcome = mailOutcome(record);
       [
         record.msg_id,
         record.subject,
-        record.sender_full || record.sender,
+        mailSenderOrSource(record),
         record.attachment,
-        actionVi,
-        Number(record.latency_ms || 0).toFixed(1) + " ms",
+        outcome.label,
+        Number.isFinite(record.latency_ms) ? `${record.latency_ms.toFixed(1)} ms` : "--",
       ].forEach((value, idx) => {
         const cell = document.createElement("td");
         cell.className = idx === 5 ? "p-3 text-xs text-right font-mono num" : "p-3 text-xs";
@@ -2135,7 +1994,7 @@ async function loadMailGatewayHistory() {
       });
       const dlCell = document.createElement("td");
       dlCell.className = "p-3 text-right";
-      if (record.eml_job_id && record.action !== "HELD_FOR_REVIEW") {
+      if (record.eml_job_id && outcome.action !== "HELD_FOR_REVIEW") {
         dlCell.replaceChildren(
           dom(
             "a",
@@ -2145,7 +2004,7 @@ async function loadMailGatewayHistory() {
                 "px-3 py-1 rounded-full text-[11px] font-bold bg-secondary/15 text-secondary hover:bg-secondary hover:text-white transition inline-flex items-center gap-1",
             },
             iconNode("download", "text-[13px]"),
-            dom("span", {}, "Tải .eml sạch"),
+            dom("span", {}, "Tải .eml đã xử lý"),
           ),
         );
       } else {
@@ -2173,13 +2032,14 @@ async function loadMailGatewayHistory() {
 async function fetchSiemLogs() {
   try {
     const res = await fetch("/api/audit/logs");
+    if (!res.ok) throw new Error(`Mã lỗi ${res.status}`);
     const data = await res.json();
     document.getElementById("siem-total-events").textContent = data.stats.total_events;
     document.getElementById("siem-threats-flagged").textContent = data.stats.threats_flagged;
     document.getElementById("siem-files-disarmed").textContent = data.stats.files_disarmed;
     document.getElementById("siem-avg-lat").textContent = Number.isFinite(data.stats.avg_latency_ms)
       ? data.stats.avg_latency_ms.toFixed(1) + " ms"
-      : "0.0 ms";
+      : "Chưa đo";
 
     const tbody = document.getElementById("siem-stream-body");
     tbody.replaceChildren();
@@ -2217,13 +2077,9 @@ async function fetchSiemLogs() {
       BENIGN: "Dưới ngưỡng",
       PENDING: "Đang xử lý",
       UNAVAILABLE: "Chưa có điểm",
+      NOT_SCANNED: "Không có PDF để kiểm tra",
     };
     const siemActionViMap = {
-      SANITIZED_ATTACHMENT: "Đã làm sạch tệp đính kèm",
-      DISARMED_AND_QUARANTINED: "Đã làm sạch & cách ly bản gốc",
-      DELIVERED_CLEAN: "Đã kiểm tra (dưới ngưỡng)",
-      PASSED: "Đã kiểm tra (dưới ngưỡng)",
-      HELD_FOR_REVIEW: "Giữ lại kiểm tra thêm",
       CREATED: "Đã tiếp nhận",
       SCANNING: "Đang kiểm tra",
       SCANNED: "Đã kiểm tra",
@@ -2240,13 +2096,16 @@ async function fetchSiemLogs() {
       const evLabel = eventViMap[entry.event] || entry.event || "--";
       const verLabel = verdictViMap[detail.verdict] || detail.verdict || "--";
       const rawOutcome = detail.action || detail.status || "";
-      const outcomeLabel =
-        siemActionViMap[rawOutcome] || (/^[A-Z0-9_]+$/.test(rawOutcome) ? "Hoàn tất" : rawOutcome || "Hoàn tất");
+      const outcomeLabel = entry.event === "EML_INSPECTION"
+        ? mailOutcome(detail).label
+        : siemActionViMap[rawOutcome] || rawOutcome || "--";
       const cols = [
         entry.event_id || "--",
         (entry.timestamp || "").replace("T", " ").substring(0, 19),
         evLabel,
-        detail.file_name || detail.subject || detail.scan_id || "--",
+        detail.source === "generated_from_pdf"
+          ? `${detail.file_name || detail.subject || "--"} · Tạo từ PDF`
+          : detail.file_name || detail.subject || detail.scan_id || "--",
         verLabel,
         outcomeLabel,
         Number.isFinite(detail.latency_ms) ? detail.latency_ms.toFixed(1) + " ms" : "--",
@@ -2275,6 +2134,7 @@ function exportForensicJSON() {
 async function exportSiemJSON() {
   try {
     const res = await fetch("/api/audit/logs");
+    if (!res.ok) throw new Error(`Mã lỗi ${res.status}`);
     const data = await res.json();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -2288,51 +2148,33 @@ async function exportSiemJSON() {
   }
 }
 async function loadHealthTelemetry() {
-  const dotEl = document.getElementById("telemetry-dot");
-  const statusLabelEl = document.getElementById("telemetry-status-label");
-  const infoEl = document.getElementById("telemetry-model-info");
-  const footerTorch = document.getElementById("footer-torch");
+  const dot = document.getElementById("telemetry-dot");
+  const status = document.getElementById("telemetry-status-label");
+  const detail = document.getElementById("telemetry-latency");
+  const footer = document.getElementById("footer-torch");
+  const hint = document.getElementById("upload-max-mb-hint");
   try {
     const res = await fetch("/api/health");
+    if (!res.ok) throw new Error(`Mã lỗi ${res.status}`);
     const data = await res.json();
     appState.gzipScanUpload = data.gzip_scan_upload === true;
     if (Number.isFinite(data.max_upload_bytes) && data.max_upload_bytes > 0) {
       appState.maxUploadBytes = data.max_upload_bytes;
-      const hintEl = document.getElementById("upload-max-mb-hint");
-      if (hintEl) hintEl.textContent = `${Math.max(1, Math.round(appState.maxUploadBytes / (1024 * 1024)))} MB`;
+      hint.textContent = `Giới hạn tải lên ${formatBytesVi(appState.maxUploadBytes)}`;
+      hint.hidden = false;
     }
-    const ok = Boolean(data.prediction_available);
-    if (dotEl) {
-      dotEl.className = ok ? "w-2 h-2 rounded-full bg-tertiary" : "w-2 h-2 rounded-full bg-amber-500";
-    }
-    if (statusLabelEl) {
-      statusLabelEl.textContent = ok ? "Sẵn sàng kiểm tra" : "Chế độ tĩnh";
-      statusLabelEl.className = ok ? "text-tertiary font-bold" : "text-amber-700 font-bold";
-    } else if (infoEl) {
-      infoEl.replaceChildren(
-        "Sẵn sàng kiểm tra • ",
-        dom(
-          "span",
-          {
-            id: "telemetry-latency",
-            class: "num text-tertiary font-bold",
-          },
-          ok ? "Đang hoạt động" : "Chế độ tĩnh",
-        ),
-      );
-    }
-    const latEl = document.getElementById("telemetry-latency");
-    if (latEl) latEl.textContent = ok ? "Đang hoạt động" : "Chưa nạp mô hình";
-    if (footerTorch) {
-      footerTorch.textContent = ok ? "Hệ thống hoạt động ổn định" : "Chế độ phân tích tĩnh (chưa chấm điểm mô hình)";
-    }
+    const ready = data.status === "healthy" && data.prediction_available === true;
+    dot.className = ready ? "w-2 h-2 rounded-full bg-tertiary" : "w-2 h-2 rounded-full bg-amber-500";
+    status.textContent = ready ? "Sẵn sàng kiểm tra" : "Kiểm tra giới hạn";
+    status.className = ready ? "text-tertiary font-bold" : "text-amber-700 font-bold";
+    detail.textContent = ready ? "Đang hoạt động" : data.prediction_available ? "Thiếu thành phần phân tích" : "Chưa nạp mô hình";
+    footer.textContent = ready ? "Hệ thống hoạt động ổn định" : detail.textContent;
   } catch (err) {
-    if (dotEl) dotEl.className = "w-2 h-2 rounded-full bg-error";
-    if (statusLabelEl) {
-      statusLabelEl.textContent = "Mất kết nối máy chủ";
-      statusLabelEl.className = "text-error font-bold";
-    }
-    if (footerTorch) footerTorch.textContent = "Không kết nối được máy chủ";
+    dot.className = "w-2 h-2 rounded-full bg-error";
+    status.textContent = "Chưa xác minh được máy chủ";
+    status.className = "text-error font-bold";
+    detail.textContent = "Trạng thái chưa rõ";
+    footer.textContent = "Chưa xác minh được trạng thái máy chủ";
     console.warn("Health check unavailable:", err);
   }
 }
@@ -2475,13 +2317,8 @@ async function handleEMLUpload(file) {
     }
     const data = await res.json();
     renderEMLInspectionResult(data);
-    const held = (data.unavailable_attachments || 0) > 0 || data.action_taken === "HELD_FOR_REVIEW";
-    showToast(
-      held
-        ? `Thư "${data.subject || file.name}" có tệp chưa xác minh — cần kiểm tra thêm.`
-        : `Đã kiểm tra thư "${data.subject || file.name}".`,
-      held ? "warning" : "success",
-    );
+    const outcome = mailOutcome(data);
+    showToast(`${outcome.label} · ${data.subject || file.name}`, outcome.tone);
     loadMailGatewayHistory();
   } catch (err) {
     showToast("Không thể kiểm tra tệp email: " + err.message, "error");
@@ -2514,14 +2351,8 @@ async function inspectActiveJobViaMailGateway() {
     const data = await res.json();
     renderEMLInspectionResult(data);
     await loadMailGatewayHistory();
-    const actionTaken = data.action_taken || data.action;
-    if (actionTaken === "HELD_FOR_REVIEW") {
-      showToast("Cổng Email đã giữ thư lại để kiểm tra thêm do có tệp chưa xác minh được.", "warning");
-    } else if (actionTaken === "SANITIZED_ATTACHMENT") {
-      showToast("Cổng Email đã quét và làm sạch tệp PDF đính kèm.", "success");
-    } else {
-      showToast("Cổng Email đã kiểm tra thư; không có PDF đính kèm vượt ngưỡng.", "success");
-    }
+    const outcome = mailOutcome(data);
+    showToast(outcome.label, outcome.tone);
   } catch (err) {
     showToast("Không thể kiểm thử Cổng Email: " + err.message, "warning");
   } finally {

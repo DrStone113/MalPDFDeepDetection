@@ -245,12 +245,17 @@ export function buildCompactScanContextJSON(scanResult, cdrAudit) {
     status: verdict === "MALICIOUS" ? "Malicious" : verdict === "BENIGN" ? "Benign" : "Unavailable",
     verdict,
     malware_probability_pct: prob,
+    raw_model_probability_pct: Number.isFinite(scanResult.raw_model_probability)
+      ? Number((scanResult.raw_model_probability * 100).toFixed(2))
+      : null,
+    score_source: scanResult.score_source ?? null,
     threat_type: scripts.length > 0 ? "Embedded Javascript" : taxonomy.threat_label || "PDF Structure",
     threat_label: taxonomy.threat_label || "Generic",
     threat_title_vi: taxonomy.threat_title_vi || "",
     details: detailsList.join("; ").slice(0, 360) || "Standard PDF structural inspection.",
     file_name: scanResult.file_name || "document.pdf",
-    pages_count: scanResult.pages_count || 1,
+    pages_count: scanResult.pages_count ?? null,
+    pdf_version: scanResult.pdf_version ?? null,
     file_size_kb: Number(((scanResult.file_size_bytes || 0) / 1024).toFixed(2)),
     attack_path: (dossier.attack_path_string || "").slice(0, 180),
     triggers,

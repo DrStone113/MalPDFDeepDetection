@@ -63,7 +63,7 @@
       <div class="flex items-center gap-2 order-2 xl:order-3 shrink-0">
         <div class="hidden lg:flex items-center gap-2 text-xs text-on-surface-variant bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200">
           <span id="telemetry-dot" class="w-2 h-2 rounded-full bg-tertiary animate-pulse"></span>
-          <span id="telemetry-model-info"><span id="telemetry-status-label">Sẵn sàng</span> • <span id="telemetry-latency" class="num text-tertiary font-bold">Chưa quét tệp</span></span>
+          <span id="telemetry-model-info"><span id="telemetry-status-label">Đang kiểm tra máy chủ</span> • <span id="telemetry-latency" class="num text-tertiary font-bold">Đang kết nối</span></span>
         </div>
         <button type="button" id="btn-theme-toggle" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-on-surface border border-slate-200 transition flex items-center gap-1.5 shrink-0" aria-label="Chuyển giao diện sáng / tối" title="Chuyển giao diện sáng / tối">
           <span id="theme-toggle-icon" class="material-symbols-outlined text-[16px]" data-icon="dark_mode" aria-hidden="true"></span>
@@ -99,7 +99,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
               </div>
               <div class="text-center sm:text-left">
                 <p class="font-semibold text-sm sm:text-base text-on-surface">Kéo thả tệp PDF vào đây, hoặc <button id="btn-select-pdf" type="button" class="text-primary-container hover:underline font-bold">chọn tệp từ máy tính</button></p>
-                <p class="text-xs text-on-surface-variant mt-1">Kiểm tra mã độc, lệnh tự động chạy và nội dung ẩn bên trong tệp PDF (tối đa <span id="upload-max-mb-hint">100 MB</span>)</p>
+                <p class="text-xs text-on-surface-variant mt-1">Kiểm tra mã độc, lệnh tự động chạy và nội dung ẩn bên trong tệp PDF. <span id="upload-max-mb-hint" hidden></span></p>
               </div>
             </div>
 
@@ -238,14 +238,15 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </div>
 
           <div class="p-4 sm:p-5 flex flex-col justify-between">
-            <span class="text-xs font-semibold text-outline">Mức độ nguy hiểm</span>
+            <span class="text-xs font-semibold text-outline">Điểm dùng để kết luận</span>
             <div class="my-2 flex items-baseline gap-2">
               <span id="card-prob" class="text-3xl font-extrabold font-mono num">--%</span>
-              <span id="card-threshold-label" class="text-xs text-on-surface-variant">Ngưỡng nguy hiểm --%</span>
+              <span id="card-threshold-label" class="text-xs text-on-surface-variant">Ngưỡng cảnh báo --%</span>
             </div>
             <div class="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
               <div id="bar-prob" class="h-2 rounded-full shimmer-bar transition-all duration-700"></div>
             </div>
+            <span id="card-model-score" class="mt-2 text-xs text-on-surface-variant" hidden></span>
           </div>
 
           <div class="p-4 sm:p-5 flex flex-col justify-between">
@@ -299,7 +300,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
                 </div>
                 <button id="btn-toggle-analyzers" type="button" aria-expanded="false" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-on-surface transition flex items-center gap-1.5 active:scale-95 shrink-0">
                   <span class="material-symbols-outlined text-[15px] text-primary-container" data-icon="fact_check" aria-hidden="true"></span>
-                  <span id="btn-toggle-analyzers-label">Xem chi tiết 8 nhóm kiểm tra</span>
+                  <span id="btn-toggle-analyzers-label">Xem chi tiết nhóm kiểm tra</span>
                 </button>
               </div>
 
@@ -325,7 +326,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
 
               <!-- 8 Multi-Label Neural Heads Grid (Collapsed by default) -->
               <div id="tax-analyzers-wrap" class="hidden pt-3 border-t border-slate-200">
-                <span class="text-xs font-semibold text-outline block mb-2">Chi tiết 8 nhóm kiểm tra (dấu hiệu tĩnh và điểm mô hình)</span>
+                <span class="text-xs font-semibold text-outline block mb-2">Chi tiết nhóm kiểm tra (dấu hiệu tĩnh và điểm mô hình)</span>
                 <div id="tax-analyzers-grid" class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs"></div>
               </div>
             </div>
@@ -436,14 +437,11 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
                         <th scope="col" role="columnheader" class="p-3" data-col-label="Vị trí trong tệp" data-type="text">
                           <button type="button" commandfor="forensic-components-table" command="--sort" class="sort-header-btn"><span>Vị trí trong tệp</span><span class="sort-indicator" aria-hidden="true"></span></button>
                         </th>
-                        <th scope="col" role="columnheader" class="p-3" data-col-label="Đặc trưng liên quan" data-type="text">
-                          <button type="button" commandfor="forensic-components-table" command="--sort" class="sort-header-btn"><span>Đặc trưng liên quan</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                        <th scope="col" role="columnheader" class="p-3" data-col-label="Cách đo" data-type="text">
+                          <button type="button" commandfor="forensic-components-table" command="--sort" class="sort-header-btn"><span>Cách đo</span><span class="sort-indicator" aria-hidden="true"></span></button>
                         </th>
-                        <th scope="col" role="columnheader" class="p-3 text-right" data-col-label="Mức ảnh hưởng" data-type="number">
-                          <button type="button" commandfor="forensic-components-table" command="--sort" class="sort-header-btn"><span>Mức ảnh hưởng</span><span class="sort-indicator" aria-hidden="true"></span></button>
-                        </th>
-                        <th scope="col" role="columnheader" class="p-3" data-col-label="Mức độ" data-type="text">
-                          <button type="button" commandfor="forensic-components-table" command="--sort" class="sort-header-btn"><span>Mức độ</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                        <th scope="col" role="columnheader" class="p-3 text-right" data-col-label="Điểm ảnh hưởng" data-type="number">
+                          <button type="button" commandfor="forensic-components-table" command="--sort" class="sort-header-btn"><span>Điểm ảnh hưởng</span><span class="sort-indicator" aria-hidden="true"></span></button>
                         </th>
                         <th scope="col" role="columnheader" class="p-3 text-right">Thao tác</th>
                       </tr>
@@ -859,7 +857,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
                 <span class="font-semibold text-on-surface font-mono num" id="hud-node-entropy">-</span>
               </div>
               <div class="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 flex flex-col">
-                <span class="text-[11px] text-outline">Mức ảnh hưởng lên điểm</span>
+                <span class="text-[11px] text-outline">Điểm ảnh hưởng của đối tượng</span>
                 <span class="font-semibold text-on-surface font-mono num" id="hud-node-saliency">-</span>
               </div>
             </div>
@@ -1270,14 +1268,14 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div class="p-2.5 rounded-lg bg-white border border-slate-200"><span class="text-outline">Tiêu đề:</span> <span id="mail-tab-res-subject" class="font-bold text-on-surface">--</span></div>
-            <div class="p-2.5 rounded-lg bg-white border border-slate-200"><span class="text-outline">Người gửi:</span> <span id="mail-tab-res-sender" class="font-bold text-on-surface">--</span></div>
+            <div class="p-2.5 rounded-lg bg-white border border-slate-200"><span class="text-outline">Người gửi / nguồn:</span> <span id="mail-tab-res-sender" class="font-bold text-on-surface">--</span></div>
             <div class="p-2.5 rounded-lg bg-white border border-slate-200"><span class="text-outline">Tệp đính kèm:</span> <span id="mail-tab-res-attachments" class="font-bold text-on-surface">--</span></div>
             <div class="p-2.5 rounded-lg bg-white border border-slate-200"><span class="text-outline">Kết quả:</span> <span id="mail-tab-res-threats" class="font-bold text-on-surface">--</span></div>
           </div>
           <div class="flex justify-end pt-1">
             <a id="btn-mail-tab-download-eml" href="#" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-primary-container text-white hover:bg-primary transition shadow-xs flex items-center gap-1.5">
               <span class="material-symbols-outlined text-[16px]" data-icon="download" aria-hidden="true"></span>
-              <span>Tải thư (.eml) đã làm sạch</span>
+              <span>Tải thư (.eml) đã xử lý</span>
             </a>
           </div>
         </div>
@@ -1288,11 +1286,11 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             <span class="text-xl font-bold text-on-surface font-mono num block mt-1" id="mail-total">0</span>
           </div>
           <div class="p-4">
-            <span class="text-error text-[11px] font-semibold block">Email có PDF vượt ngưỡng</span>
+            <span class="text-error text-[11px] font-semibold block">Email có PDF vượt ngưỡng hoặc khóa mật khẩu</span>
             <span class="text-xl font-bold text-error font-mono num block mt-1" id="mail-quarantined">0</span>
           </div>
           <div class="p-4">
-            <span class="text-tertiary text-[11px] font-semibold block">Email dưới ngưỡng cảnh báo</span>
+            <span class="text-tertiary text-[11px] font-semibold block">Email không bị giữ hoặc cách ly</span>
             <span class="text-xl font-bold text-tertiary font-mono num block mt-1" id="mail-passed">0</span>
           </div>
           <div class="p-4">
@@ -1309,7 +1307,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
                 <tr role="row">
                   <th scope="col" role="columnheader" class="p-3">Mã thư</th>
                   <th scope="col" role="columnheader" class="p-3">Tiêu đề thư</th>
-                  <th scope="col" role="columnheader" class="p-3">Người gửi</th>
+                  <th scope="col" role="columnheader" class="p-3">Người gửi / nguồn</th>
                   <th scope="col" role="columnheader" class="p-3">Tệp PDF đính kèm</th>
                   <th scope="col" role="columnheader" class="p-3">Kết quả xử lý</th>
                   <th scope="col" role="columnheader" class="p-3 text-right">Thời gian</th>
@@ -1378,7 +1376,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </div>
           <div class="p-3.5">
             <span class="text-slate-600 text-[11px] font-semibold block">Thời gian xử lý trung bình</span>
-            <span class="text-xl font-bold text-slate-700 font-mono num block mt-1" id="siem-avg-lat">0.0 ms</span>
+            <span class="text-xl font-bold text-slate-700 font-mono num block mt-1" id="siem-avg-lat">Chưa đo</span>
           </div>
         </div>
 
@@ -1450,7 +1448,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
   <!-- FOOTER -->
   <footer class="w-full max-w-[2560px] mx-auto px-1.5 sm:px-3 lg:px-5 mt-6 pt-3 border-t border-slate-300/70 text-xs text-on-surface-variant flex flex-wrap items-center justify-between gap-4">
     <span>MalPDF DeepDetection • Kiểm tra an toàn và làm sạch tệp PDF</span>
-    <span id="footer-torch">Sẵn sàng</span>
+    <span id="footer-torch">Đang kiểm tra máy chủ</span>
   </footer>
 
   <!-- JAVASCRIPT APP LOGIC -->

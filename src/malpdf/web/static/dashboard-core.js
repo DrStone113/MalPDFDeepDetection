@@ -11,7 +11,7 @@ export const appState = {
   totalDiffPages: 1,
   currentDiffPage: 0,
   activeScanToken: 0,
-  maxUploadBytes: 100 * 1024 * 1024,
+  maxUploadBytes: null,
   gzipScanUpload: false,
   activeScanXhr: null,
   previewRequest: null,
@@ -352,9 +352,10 @@ export function _formatScanErrorVi(status, detail) {
   if (detail === "invalid_scan_upload_gzip" || detail === "unsupported_scan_upload_encoding") {
     return "Máy chủ không đọc được tệp đã nén khi gửi. Hãy thử kiểm tra lại.";
   }
-  const limitMb = Math.max(1, Math.round(appState.maxUploadBytes / (1024 * 1024)));
   if (status === 413 || detail === "size_limit_exceeded") {
-    return `Tệp vượt quá giới hạn dung lượng ${limitMb} MB hoặc bị máy chủ từ chối vì quá lớn.`;
+    return detail === "size_limit_exceeded" && appState.maxUploadBytes
+      ? `Tệp vượt quá giới hạn tải lên (${formatBytesVi(appState.maxUploadBytes)}).`
+      : "Máy chủ từ chối vì tệp vượt quá giới hạn tải lên.";
   }
   if (status === 415 || detail === "not_a_pdf_missing_header") {
     return "Tệp không có phần mở đầu PDF (%PDF-).";
@@ -496,8 +497,8 @@ export function scanAssessment(data) {
         "Tệp PDF được đặt mật khẩu nên chưa thể phân tích cấu trúc hay JavaScript bên trong. Đừng mở nếu chưa xác minh, hoặc nhập mật khẩu để quét sâu.",
     };
   }
-  const heads =
-    data.threat_taxonomy?.ml_label_predictions ?? data.forensic_dossier?.threat_taxonomy?.ml_label_predictions;
+  const taxonomy = data.threat_taxonomy ?? data.forensic_dossier?.threat_taxonomy;
+  const heads = taxonomy?.ml_label_predictions;
   if (heads?.some((head) => head.evidence_status === "observed")) {
     return {
       tone: "caution",
@@ -505,8 +506,7 @@ export function scanAssessment(data) {
       guidance: "Tránh mở bản gốc. Nếu cần đọc tài liệu, hãy tạo bản đã làm sạch.",
     };
   }
-  const detectedCount =
-    data.threat_taxonomy?.detected_count ?? data.forensic_dossier?.threat_taxonomy?.detected_count ?? 0;
+  const detectedCount = taxonomy?.detected_count ?? 0;
   const hasThreatScripts = Boolean(data.forensic_dossier?.threat_scripts?.length);
   const staticCheckClear =
     heads?.length &&
@@ -524,8 +524,7 @@ export function scanAssessment(data) {
   return {
     tone: "clear",
     title: "Không tìm thấy dấu hiệu nguy hiểm",
-    guidance:
-      "Đã kiểm tra cấu trúc PDF, luồng dữ liệu và 8 nhóm dấu hiệu tĩnh. Bạn có thể mở đọc tài liệu bình thường.",
+    guidance: `Đã kiểm tra cấu trúc PDF, luồng dữ liệu và ${heads.length} nhóm dấu hiệu tĩnh.`,
   };
 }
 export async function consumeCloudStream(response, onDelta, onReady) {
@@ -570,49 +569,69 @@ export async function consumeCloudStream(response, onDelta, onReady) {
     reader.releaseLock();
   }
 }
+const MAIL_ACTION_LABELS = {
+  HELD_FOR_REVIEW: "Cần kiểm tra thêm",
+  QUARANTINED_PASSWORD_LOCKED: "Đã cách ly tệp khóa mật khẩu",
+  QUARANTINED_ATTACHMENT: "Đã cách ly tệp đính kèm",
+  DISARMED_AND_QUARANTINED: "Đã làm sạch và cách ly bản gốc",
+  PASSED: "Đã kiểm tra email",
+};
+
+export function mailOutcome(data) {
+  const raw = data.action_taken || data.action;
+  const action = data.unavailable_attachments > 0
+    ? "HELD_FOR_REVIEW"
+    : raw === "SANITIZED_ATTACHMENT" ? "DISARMED_AND_QUARANTINED"
+    : raw === "DELIVERED_CLEAN" ? "PASSED"
+    : raw;
+  const tone = action === "PASSED" ? "success" : "warning";
+  return { action, tone, label: MAIL_ACTION_LABELS[action] || "Chưa xác định trạng thái xử lý" };
+}
+
+export function mailSenderOrSource(data) {
+  return data.source === "generated_from_pdf" ? "Tạo từ PDF" : data.sender_full || data.sender || "--";
+}
+
 export function renderEMLInspectionResult(data) {
   if (!data) return;
-  const held = (data.unavailable_attachments || 0) > 0 || data.action_taken === "HELD_FOR_REVIEW";
-  const threatText = held
-    ? "Có tệp đính kèm chưa xác minh — cần kiểm tra thêm"
-    : data.malicious_attachments > 0
-      ? `Đã làm sạch ${data.malicious_attachments} tệp PDF vượt ngưỡng`
-      : "Không có tệp PDF vượt ngưỡng";
-  const badgeLabel = held
-    ? "Cần kiểm tra thêm"
-    : data.malicious_attachments > 0
-      ? "Đã làm sạch tệp đính kèm"
-      : "Không vượt ngưỡng";
-  const badgeCls = held
-    ? "px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 text-amber-800"
-    : data.malicious_attachments > 0
-      ? "px-2.5 py-0.5 rounded-md text-xs font-bold bg-red-50 text-error border border-red-200"
-      : "px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-50 text-tertiary border border-emerald-200";
+  const { action, tone, label } = mailOutcome(data);
+  const attachments = Array.isArray(data.attachments) ? data.attachments : [];
+  const sanitized = attachments.filter((attachment) => attachment.disarmed === true).length;
+  const quarantined = attachments.filter((attachment) => attachment.quarantine_path && !attachment.disarmed).length;
+  const details = [];
+  if (quarantined) details.push(`${quarantined} tệp bị cách ly, có thông báo thay thế`);
+  if (sanitized) details.push(`Đã làm sạch ${sanitized} tệp`);
+  let result = details.join(". ") || label;
+  if (action === "HELD_FOR_REVIEW") {
+    result = `Có tệp đính kèm chưa xác minh — cần kiểm tra thêm${details.length ? ". " + result : ""}`;
+  } else if (action === "PASSED") {
+    result = data.total_attachments > 0 ? "Không có tệp PDF vượt ngưỡng" : "Không có PDF đính kèm để kiểm tra";
+  }
+  const badgeCls = tone === "success"
+    ? "px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-50 text-tertiary border border-emerald-200"
+    : "px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 text-amber-800";
 
   const tabCard = document.getElementById("mail-tab-result-card");
   if (tabCard) {
     tabCard.classList.remove("hidden");
     document.getElementById("mail-tab-res-subject").textContent = data.subject || "--";
-    document.getElementById("mail-tab-res-sender").textContent = data.sender || "--";
+    document.getElementById("mail-tab-res-sender").textContent = mailSenderOrSource(data);
     document.getElementById("mail-tab-res-attachments").textContent = `${data.total_attachments || 0} tệp đính kèm`;
     const threatsEl = document.getElementById("mail-tab-res-threats");
     if (threatsEl) {
-      threatsEl.textContent = threatText;
-      threatsEl.className = held
-        ? "text-xs font-bold text-amber-800"
-        : data.malicious_attachments > 0
-          ? "text-xs font-bold text-error"
-          : "text-xs font-bold text-tertiary";
+      threatsEl.textContent = result;
+      threatsEl.className = tone === "success" ? "text-xs font-bold text-tertiary" : "text-xs font-bold text-amber-800";
     }
     const tabBadge = document.getElementById("mail-tab-action-badge");
     if (tabBadge) {
-      tabBadge.textContent = badgeLabel;
+      tabBadge.textContent = label;
       tabBadge.className = badgeCls;
     }
     const tabDlBtn = document.getElementById("btn-mail-tab-download-eml");
     if (tabDlBtn) {
-      tabDlBtn.classList.toggle("hidden", held || !data.eml_job_id);
-      if (held || !data.eml_job_id) tabDlBtn.removeAttribute("href");
+      const canDownload = action !== "HELD_FOR_REVIEW" && data.has_sanitized_eml !== false && Boolean(data.eml_job_id);
+      tabDlBtn.classList.toggle("hidden", !canDownload);
+      if (!canDownload) tabDlBtn.removeAttribute("href");
       else tabDlBtn.href = `/api/gateway/download/eml/${encodeURIComponent(data.eml_job_id)}`;
     }
   }

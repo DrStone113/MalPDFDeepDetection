@@ -861,6 +861,23 @@ def test_wave4b_mail_api_preserves_quarantine_action(codec_client):
     assert response.status_code == 200
     result = response.json()
     assert result["action"] == result["action_taken"] == "QUARANTINED_PASSWORD_LOCKED"
+    assert result["source"] == "uploaded_eml"
+    wrapped = codec_client.post(
+        "/api/gateway/inspect-eml", files={"file": ("locked.pdf", out.getvalue(), "application/pdf")}
+    )
+    assert wrapped.status_code == 200
+    generated = wrapped.json()
+    assert generated["action"] == generated["action_taken"] == "QUARANTINED_PASSWORD_LOCKED"
+    assert generated["source"] == "generated_from_pdf"
+    history = codec_client.get("/api/gateway/history").json()["results"]
+    history_item = next(item for item in history if item["eml_job_id"] == generated["eml_job_id"])
+    assert history_item["source"] == "generated_from_pdf"
+    assert history_item["action"] == generated["action_taken"]
+    audit = codec_client.get("/api/audit/logs").json()["logs"]
+    audit_item = next(item["details"] for item in audit if item["details"].get("job_id") == generated["eml_job_id"])
+    assert audit_item["source"] == "generated_from_pdf"
+    assert audit_item["sender"] is None
+    assert audit_item["verdict"] == "UNAVAILABLE"
     output = codec_client.get(f"/api/gateway/download/eml/{result['eml_job_id']}")
     assert output.status_code == 200
     assert message_from_bytes(output.content)["X-MalPDF-Reason"] == "PASSWORD_LOCKED_UNINSPECTABLE"

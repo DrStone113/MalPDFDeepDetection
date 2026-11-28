@@ -25,6 +25,7 @@ from malpdf.scanner.forensic import (
     ForensicAttributionEngine,
     _calibrated_probability,
     _reconcile_semantic_verdict,
+    binary_score_source,
     classify_prediction_confidence,
     observed_ast_distribution,
     semantic_graph_selection,
@@ -78,7 +79,7 @@ class ScanResult:
     forensic_dossier: dict[str, Any]
     graph_nodes: list[dict[str, Any]] = field(default_factory=list)
     graph_edges: list[dict[str, Any]] = field(default_factory=list)
-    pdf_version: str = "1.7"
+    pdf_version: str | None = None
     pages_count: int = 1
     raw_entropy: float = 0.0
     ood_threshold: float = -0.85
@@ -86,6 +87,8 @@ class ScanResult:
     prediction_available: bool = True
     prediction_blockers: list[str] = field(default_factory=list)
     threat_taxonomy: dict[str, Any] = field(default_factory=dict)
+    raw_model_probability: float | None = None
+    score_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -557,7 +560,7 @@ class MalPDFScannerEngine:
                 static_dossier["threat_intel"] = intel
         sha256 = ingest_data["sha256"]
         file_size = ingest_data["size_bytes"]
-        pdf_version = ingest_data.get("pdf_version", "1.7")
+        pdf_version = ingest_data.get("pdf_version")
         pages_count = int(ingest_data.get("pages_count", 1))
         raw_entropy = float(ingest_data.get("raw_entropy", 0.0))
 
@@ -857,6 +860,8 @@ class MalPDFScannerEngine:
             file_size_bytes=file_size,
             verdict=verdict,
             malware_probability=prob,
+            raw_model_probability=raw_prob,
+            score_source=binary_score_source(ingest_data, raw_prob, prob),
             confidence=confidence,
             ood_score=energy_score,
             is_ood=is_ood,
