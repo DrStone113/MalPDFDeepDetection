@@ -789,38 +789,35 @@ function formatRatioPercent(value) {
 
 function renderConformalAnalysis(analysis, data = null) {
   const states = {
-    CERTIFIED_BENIGN: "Chứng nhận an toàn (Conformal)",
-    CERTIFIED_MALICIOUS: "Chứng nhận nguy hiểm (Conformal)",
-    AMBIGUOUS_BOTH: "Vùng lưỡng lự · Đẩy CDR",
-    DRIFT_OOD_EMPTY: "Lệch phân phối (Drift) · Đẩy CDR",
+    CERTIFIED_BENIGN: "{lành tính}",
+    CERTIFIED_MALICIOUS: "{độc hại}",
+    AMBIGUOUS_BOTH: "{lành tính, độc hại}",
+    DRIFT_OOD_EMPTY: "∅",
   };
   const state = analysis?.conformal_state;
   const hasState = Object.hasOwn(states, state);
   const badge = document.getElementById("conformal-state-badge");
+  const note = document.getElementById("conformal-note");
   document.getElementById("conformal-status").hidden = !hasState;
   badge.dataset.state = hasState ? state : "";
-  const policyDisagreement = analysis?.policy_override === true;
-  const thresholdDisagreement =
-    !policyDisagreement &&
-    ((state === "CERTIFIED_BENIGN" && data?.verdict === "MALICIOUS") ||
-      (state === "CERTIFIED_MALICIOUS" && data?.verdict === "BENIGN"));
-  badge.textContent = !hasState
-    ? "--"
-    : policyDisagreement
-      ? analysis?.policy_reject_for_cdr
-        ? "Bất đồng Mô hình–Luật tĩnh · Đẩy CDR"
-        : "Bất đồng Mô hình–Luật tĩnh"
-      : thresholdDisagreement
-        ? "Vùng biên ngưỡng quyết định"
-        : state === "DRIFT_OOD_EMPTY" && data?.verdict === "BENIGN" && data?.is_ood === false
-          ? "Dưới ngưỡng cảnh báo · Ngoài dải chuẩn 99%"
-          : states[state];
-  document.getElementById("conformal-credibility").textContent = hasState
-    ? "Độ khả tín " +
-      formatRatioPercent(analysis.credibility) +
-      " · Độ tin cậy " +
-      formatRatioPercent(analysis.confidence)
-    : "--";
+  badge.textContent = hasState ? `Tập dự đoán conformal: ${states[state]}` : "";
+
+  let message = "";
+  if (hasState && analysis.policy_override === true) {
+    message = "Bất đồng giữa mô hình và kiểm tra tĩnh";
+    if (analysis.policy_reject_for_cdr) message += " · Cần làm sạch";
+  } else if (
+    (state === "CERTIFIED_BENIGN" && data?.verdict === "MALICIOUS") ||
+    (state === "CERTIFIED_MALICIOUS" && data?.verdict === "BENIGN")
+  ) {
+    message = "Khác với kết quả tại ngưỡng quyết định";
+  } else if (state === "DRIFT_OOD_EMPTY" && data?.verdict === "BENIGN" && data?.is_ood === false) {
+    message = "Điểm dưới ngưỡng cảnh báo · Cần xem xét thêm";
+  } else if (state === "AMBIGUOUS_BOTH" || state === "DRIFT_OOD_EMPTY") {
+    message = "Cần xem xét thêm hoặc làm sạch tệp";
+  }
+  note.textContent = message;
+  note.hidden = !message;
 }
 
 function applyJsThreatHighlights(container, extraIndicators = []) {
@@ -982,7 +979,7 @@ function renderScanResult(data, cdrAudit = null) {
     verdictEl.textContent = "Nguy hiểm";
     verdictEl.className = "text-2xl font-bold tracking-tight text-error";
   } else if (assessment.tone === "clear") {
-    verdictEl.textContent = "An toàn";
+    verdictEl.textContent = "Lành tính";
     verdictEl.className = "text-2xl font-bold tracking-tight text-tertiary";
   } else if (!data.prediction_available && assessment.title === "Cần lưu ý trước khi mở tệp") {
     verdictEl.textContent = "Chưa xác định";
@@ -1004,6 +1001,11 @@ function renderScanResult(data, cdrAudit = null) {
     : null;
   const rawScore = document.getElementById("card-model-score");
   const adjusted = data.score_source && data.score_source !== "neural_calibrated";
+  document.getElementById("card-score-label").textContent = adjusted
+    ? "Điểm sau điều chỉnh"
+    : data.score_source === "neural_calibrated"
+      ? "Điểm phân loại độc hại"
+      : "Điểm dùng để kết luận";
   rawScore.textContent = adjusted && Number.isFinite(data.raw_model_probability)
     ? `Điểm mô hình ban đầu: ${(data.raw_model_probability * 100).toFixed(2)}%`
     : "";
@@ -1287,7 +1289,7 @@ function renderVerticalQueue(jobs) {
               ? "Chưa xác định"
               : qTone === "caution"
                 ? "Cần lưu ý"
-                : "An toàn";
+                : "Lành tính";
     const iconWrapClass =
       qTone === "danger"
         ? "bg-red-50 text-error"

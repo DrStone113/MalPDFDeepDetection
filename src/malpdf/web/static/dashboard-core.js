@@ -518,13 +518,13 @@ export function scanAssessment(data) {
       tone: "caution",
       title: "Cần lưu ý trước khi mở tệp",
       guidance:
-        "Tạm thời đừng mở bản gốc. Hệ thống ghi nhận cấu trúc ít gặp hoặc tín hiệu phụ chưa xác minh tĩnh; hãy bấm Làm sạch tệp để đọc an toàn.",
+        "Tạm thời đừng mở bản gốc. Hệ thống ghi nhận cấu trúc ít gặp hoặc tín hiệu chưa được xác minh. Cân nhắc làm sạch tệp trước khi đọc.",
     };
   }
   return {
     tone: "clear",
-    title: "Không tìm thấy dấu hiệu nguy hiểm",
-    guidance: `Đã kiểm tra cấu trúc PDF, luồng dữ liệu và ${heads.length} nhóm dấu hiệu tĩnh.`,
+    title: "Chưa phát hiện dấu hiệu độc hại",
+    guidance: "Kết quả áp dụng cho các phép kiểm tra đã hoàn tất.",
   };
 }
 export async function consumeCloudStream(response, onDelta, onReady) {

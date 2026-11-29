@@ -465,7 +465,11 @@ def test_web_cdr_rescan_stateless_and_scan_assessment_contract(
     assert rescan["is_ood"] is False
     assert rescan["threat_taxonomy"]["detected_count"] == 0
     assert all(h["evidence_status"] == "not_observed" for h in rescan["threat_taxonomy"]["ml_label_predictions"])
-    assert rescan["forensic_dossier"]["conformal_analysis"]["conformal_state"] == "CERTIFIED_BENIGN"
+    conformal = rescan["forensic_dossier"]["conformal_analysis"]
+    assert conformal["conformal_state"] == "CERTIFIED_BENIGN"
+    assert conformal["prediction_set"] == ["BENIGN"]
+    assert abs(conformal["credibility"] - max(conformal["p_benign"], conformal["p_malicious"])) <= 1e-6
+    assert abs(conformal["confidence"] - (1 - min(conformal["p_benign"], conformal["p_malicious"]))) <= 1e-6
 
     detail_r = client.get(f"/api/scans/{rescan['scan_id']}")
     assert detail_r.status_code == 200
@@ -532,12 +536,17 @@ def test_web_cdr_rescan_stateless_and_scan_assessment_contract(
             {"conformal_state": "AMBIGUOUS_BOTH", "credibility": 0.25, "confidence": 0.99},
             {"verdict": "BENIGN", "is_ood": False},
         ),
+        (
+            {"conformal_state": "CERTIFIED_BENIGN", "policy_override": True, "policy_reject_for_cdr": True},
+            {"verdict": "MALICIOUS"},
+        ),
+        ({"conformal_state": "CERTIFIED_MALICIOUS"}, {"verdict": "BENIGN"}),
         ({}, {"verdict": "BENIGN", "is_ood": False}),
     ]
     page = (
         '<!doctype html><html><head><meta charset="utf-8"></head><body>'
         '<div id="conformal-status"></div><span id="conformal-state-badge"></span>'
-        '<span id="conformal-credibility"></span><script>\n'
+        '<span id="conformal-note"></span><script>\n'
         + inline_core
         + "\n"
         + conformal_js
@@ -547,7 +556,7 @@ def test_web_cdr_rescan_stateless_and_scan_assessment_contract(
         + json.dumps(conformal_cases)
         + ";\n"
         + "document.documentElement.setAttribute('data-assess', JSON.stringify(aCases.map(scanAssessment)));\n"
-        + "const cOut = cCases.map(([a, d]) => { renderConformalAnalysis(a, d); const b = document.getElementById('conformal-state-badge'); return { text: b.textContent, state: b.dataset.state, hidden: document.getElementById('conformal-status').hidden }; });\n"
+        + "const cOut = cCases.map(([a, d]) => { renderConformalAnalysis(a, d); const b = document.getElementById('conformal-state-badge'); const n = document.getElementById('conformal-note'); return { text: b.textContent, note: n.textContent, hidden: document.getElementById('conformal-status').hidden }; });\n"
         + "document.documentElement.setAttribute('data-conformal', JSON.stringify(cOut));\n"
         + "</script></body></html>"
     )
@@ -555,11 +564,8 @@ def test_web_cdr_rescan_stateless_and_scan_assessment_contract(
     a_out = json.loads(attrs["data-assess"])
     assert a_out[0] == {
         "tone": "clear",
-        "title": "Không tìm thấy dấu hiệu nguy hiểm",
-        "guidance": (
-            "Đã kiểm tra cấu trúc PDF, luồng dữ liệu và "
-            f"{len(rescan['threat_taxonomy']['ml_label_predictions'])} nhóm dấu hiệu tĩnh."
-        ),
+        "title": "Chưa phát hiện dấu hiệu độc hại",
+        "guidance": "Kết quả áp dụng cho các phép kiểm tra đã hoàn tất.",
     }
     assert a_out[1]["tone"] == "caution"
     assert a_out[1]["title"] == "Cần lưu ý trước khi mở tệp"
@@ -567,16 +573,20 @@ def test_web_cdr_rescan_stateless_and_scan_assessment_contract(
     assert a_out[2]["title"] == "Cần lưu ý trước khi mở tệp"
 
     c_out = json.loads(attrs["data-conformal"])
-    assert c_out == [
-        {"text": "Dưới ngưỡng cảnh báo · Ngoài dải chuẩn 99%", "state": "DRIFT_OOD_EMPTY", "hidden": False},
-        {"text": "Lệch phân phối (Drift) · Đẩy CDR", "state": "DRIFT_OOD_EMPTY", "hidden": False},
-        {"text": "Lệch phân phối (Drift) · Đẩy CDR", "state": "DRIFT_OOD_EMPTY", "hidden": False},
-        {"text": "Lệch phân phối (Drift) · Đẩy CDR", "state": "DRIFT_OOD_EMPTY", "hidden": False},
-        {"text": "Chứng nhận an toàn (Conformal)", "state": "CERTIFIED_BENIGN", "hidden": False},
-        {"text": "Chứng nhận nguy hiểm (Conformal)", "state": "CERTIFIED_MALICIOUS", "hidden": False},
-        {"text": "Vùng lưỡng lự · Đẩy CDR", "state": "AMBIGUOUS_BOTH", "hidden": False},
-        {"text": "--", "state": "", "hidden": True},
+    prefix = "Tập dự đoán conformal: "
+    assert [(row["text"].removeprefix(prefix), row["note"], row["hidden"]) for row in c_out] == [
+        ("∅", "Điểm dưới ngưỡng cảnh báo · Cần xem xét thêm", False),
+        ("∅", "Cần xem xét thêm hoặc làm sạch tệp", False),
+        ("∅", "Cần xem xét thêm hoặc làm sạch tệp", False),
+        ("∅", "Cần xem xét thêm hoặc làm sạch tệp", False),
+        ("{lành tính}", "", False),
+        ("{độc hại}", "", False),
+        ("{lành tính, độc hại}", "Cần xem xét thêm hoặc làm sạch tệp", False),
+        ("{lành tính}", "Bất đồng giữa mô hình và kiểm tra tĩnh · Cần làm sạch", False),
+        ("{độc hại}", "Khác với kết quả tại ngưỡng quyết định", False),
+        ("", "", True),
     ]
+    assert all(row["hidden"] or row["text"].startswith(prefix) for row in c_out)
 
 
 @pytest.mark.parametrize("app_module", ["malpdf.web.app", "production.web_service"])

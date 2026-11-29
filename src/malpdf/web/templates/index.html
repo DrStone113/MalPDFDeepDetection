@@ -202,7 +202,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
               <p id="status-action" class="text-sm text-on-surface leading-relaxed mt-1.5"></p>
               <div id="conformal-status" class="conformal-status mt-1.5" hidden>
                 <span id="conformal-state-badge" class="conformal-badge font-bold">--</span>
-                <span id="conformal-credibility" class="text-on-surface-variant num">--</span>
+                <span id="conformal-note" class="text-on-surface-variant" hidden></span>
               </div>
             </div>
           </div>
@@ -232,13 +232,13 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
               <span id="card-verdict" class="text-2xl font-bold tracking-tight text-on-surface">--</span>
             </div>
             <div class="flex items-center justify-between text-xs text-on-surface-variant">
-              <span>Độ tin cậy</span>
+              <span>Mức chắc chắn của bộ phân loại</span>
               <span id="card-confidence" class="font-bold text-on-surface">--</span>
             </div>
           </div>
 
           <div class="p-4 sm:p-5 flex flex-col justify-between">
-            <span class="text-xs font-semibold text-outline">Điểm dùng để kết luận</span>
+            <span id="card-score-label" class="text-xs font-semibold text-outline">Điểm dùng để kết luận</span>
             <div class="my-2 flex items-baseline gap-2">
               <span id="card-prob" class="text-3xl font-extrabold font-mono num">--%</span>
               <span id="card-threshold-label" class="text-xs text-on-surface-variant">Ngưỡng cảnh báo --%</span>

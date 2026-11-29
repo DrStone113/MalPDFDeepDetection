@@ -157,7 +157,7 @@ def test_scan_guidance_distinguishes_warnings_and_unresolved_results(tmp_path: P
     }
     observed = {"ml_label_predictions": [{"evidence_status": "observed"}]}
     cases = [
-        (benign, "Không tìm thấy dấu hiệu nguy hiểm", "Đã kiểm tra cấu trúc PDF"),
+        (benign, "Chưa phát hiện dấu hiệu độc hại", "Kết quả áp dụng cho các phép kiểm tra đã hoàn tất."),
         ({**benign, "is_ood": True}, "Cần lưu ý trước khi mở tệp", "Tạm thời đừng mở bản gốc"),
         ({**benign, "is_ood": None}, "Cần lưu ý trước khi mở tệp", "Tạm thời đừng mở bản gốc"),
         ({**benign, "prediction_available": False}, "Cần lưu ý trước khi mở tệp", "Tạm thời đừng mở bản gốc"),
