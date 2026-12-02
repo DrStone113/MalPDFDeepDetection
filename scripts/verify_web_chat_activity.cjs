@@ -108,7 +108,7 @@ const screenshots = process.env.MALPDF_CHAT_SCREENSHOTS;
       await providerFrame(profile.width === 390 ? "" : sse("done", { mode: "cloud" }), true);
       await activity
         .locator("summary")
-        .getByText(profile.width === 390 ? "Câu trả lời bị ngắt" : "Đã trả lời")
+        .getByText(profile.width === 390 ? "Câu trả lời bị ngắt" : "Đã trả lời bằng Cloud AI")
         .waitFor({ timeout: 5000 });
       assert.equal(
         await activity.locator('[data-step="output"]').getAttribute("data-state"),
@@ -117,6 +117,7 @@ const screenshots = process.env.MALPDF_CHAT_SCREENSHOTS;
       await page.getByText("Đây là phần đầu câu trả lời kiểm thử.", { exact: true }).waitFor();
       assert.equal(await page.locator("#ai-chat-send-btn").isEnabled(), true);
       if (profile.width !== 390) {
+        assert.equal(await page.locator("#ai-engine-mode-badge").textContent(), "Cloud AI");
         await activity.locator("summary").click();
         assert.equal(await activity.locator("details").getAttribute("open"), "");
         await page.evaluate(() => {
@@ -125,9 +126,11 @@ const screenshots = process.env.MALPDF_CHAT_SCREENSHOTS;
         await page.locator("#ai-chat-input").fill("Kết quả kiểm tra của PDF này là gì?");
         await page.locator("#ai-chat-send-btn").click();
         const fallback = page.locator(".chat-activity").last();
-        await fallback.locator("summary").getByText("Đã trả lời từ hồ sơ").waitFor();
+        await fallback.locator("summary").getByText("Đã trả lời từ kết quả quét").waitFor();
+        assert.equal(await fallback.locator("details").getAttribute("open"), "");
         assert.equal(await fallback.locator('[data-step="fallback"]').getAttribute("data-state"), "done");
         assert.equal(await fallback.locator('[data-step="cloud"]').getAttribute("data-state"), "error");
+        assert.equal((await page.locator("#ai-engine-mode-badge").textContent()).trim(), "Dùng kết quả quét");
 
         await page.unroute(origin + "/api/ai/chat");
         let releaseStale;

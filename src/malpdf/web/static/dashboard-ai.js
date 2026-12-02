@@ -77,10 +77,12 @@ export async function evaluateClientAIHardware() {
   const initBtn = document.getElementById("btn-init-webllm");
   const initText = document.getElementById("btn-init-webllm-text");
   const initIcon = document.getElementById("btn-init-webllm-icon");
+  const progressBox = document.getElementById("webllm-progress-box");
 
   if (selectEl) selectEl.disabled = false;
 
   if (isCloudModel(clientAIState.selectedModel)) {
+    if (progressBox) progressBox.classList.add("hidden");
     if (badge) {
       badge.textContent = "Cloud AI";
       badge.className =
@@ -101,6 +103,7 @@ export async function evaluateClientAIHardware() {
   }
 
   if (clientAIState.selectedModel === "deterministic-server") {
+    if (progressBox) progressBox.classList.add("hidden");
     if (badge) {
       badge.textContent = "Chế độ máy chủ";
       badge.className =
@@ -289,8 +292,9 @@ export async function initWebLLMEngine(autoTriggered = false) {
   const fallbackBanner = document.getElementById("ai-hardware-fallback-banner");
   const fallbackTitle = document.getElementById("ai-hardware-fallback-title");
   const fallbackReason = document.getElementById("ai-hardware-fallback-reason");
+  const isMlcSelected = () => String(clientAIState.selectedModel || "").includes("MLC");
 
-  if (progressBox) progressBox.classList.remove("hidden");
+  if (progressBox && isMlcSelected()) progressBox.classList.remove("hidden");
   if (initBtn) initBtn.disabled = true;
   if (initIcon) {
     setIcon(initIcon, "progress_activity");
@@ -304,6 +308,10 @@ export async function initWebLLMEngine(autoTriggered = false) {
     const shortLabel = targetModel.includes("Llama") ? "Llama-3.2-1B" : "Qwen2.5-1.5B";
     const engine = await webllm.CreateMLCEngine(targetModel, {
       initProgressCallback: (report) => {
+        if (!isMlcSelected()) {
+          if (progressBox) progressBox.classList.add("hidden");
+          return;
+        }
         const pct = Math.min(100, Math.max(0, Math.round((report.progress || 0) * 100)));
         if (progressBar) progressBar.style.width = `${pct}%`;
         if (progressPct) progressPct.textContent = `${pct}%`;
@@ -314,26 +322,34 @@ export async function initWebLLMEngine(autoTriggered = false) {
     clientAIState.loadedModel = targetModel;
     clientAIState.engineReady = true;
     clientAIState.lastFallbackReason = "";
-    if (progressBar) progressBar.style.width = "100%";
-    if (progressPct) progressPct.textContent = "100%";
-    if (progressText) progressText.textContent = `Đã nạp ${shortLabel} vào bộ nhớ.`;
-    if (fallbackBanner) fallbackBanner.classList.add("hidden");
-    if (!autoTriggered) showToast(`Đã nạp mô hình ${shortLabel} sẵn sàng.`, "success");
+    if (isMlcSelected()) {
+      if (progressBar) progressBar.style.width = "100%";
+      if (progressPct) progressPct.textContent = "100%";
+      if (progressText) progressText.textContent = `Đã nạp ${shortLabel} vào bộ nhớ.`;
+      if (fallbackBanner) fallbackBanner.classList.add("hidden");
+      if (!autoTriggered) showToast(`Đã nạp mô hình ${shortLabel} sẵn sàng.`, "success");
+    } else if (progressBox) {
+      progressBox.classList.add("hidden");
+    }
     return true;
   } catch (err) {
     clientAIState.engineReady = false;
     clientAIState.engine = null;
     clientAIState.lastFallbackReason = err?.message ? err.message : "Không thể tải trọng số mô hình";
-    if (fallbackBanner) fallbackBanner.classList.remove("hidden");
-    if (fallbackTitle)
-      fallbackTitle.textContent = "Không thể khởi tạo mô hình trên trình duyệt — Đã chuyển sang chế độ máy chủ";
-    if (fallbackReason)
-      fallbackReason.textContent = `Không thể nạp mô hình (${clientAIState.lastFallbackReason}). Hệ thống trả lời trực tiếp từ kết quả quét trên máy chủ.`;
-    const badge = document.getElementById("ai-engine-mode-badge");
-    if (badge) {
-      badge.textContent = "Chế độ máy chủ";
-      badge.className =
-        "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
+    if (isMlcSelected()) {
+      if (fallbackBanner) fallbackBanner.classList.remove("hidden");
+      if (fallbackTitle)
+        fallbackTitle.textContent = "Không thể khởi tạo mô hình trên trình duyệt — Đã chuyển sang chế độ máy chủ";
+      if (fallbackReason)
+        fallbackReason.textContent = `Không thể nạp mô hình (${clientAIState.lastFallbackReason}). Hệ thống trả lời trực tiếp từ kết quả quét trên máy chủ.`;
+      const badge = document.getElementById("ai-engine-mode-badge");
+      if (badge) {
+        badge.textContent = "Chế độ máy chủ";
+        badge.className =
+          "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
+      }
+    } else if (progressBox) {
+      progressBox.classList.add("hidden");
     }
     return false;
   } finally {
@@ -654,6 +670,7 @@ export function createChatActivity() {
       element.dataset.state = state;
       announce(label);
       if (state === "done") details.open = false;
+      else if (state === "fallback" || state === "error") details.open = true;
     },
   };
 }
@@ -771,14 +788,14 @@ export async function sendAIChatMessage() {
       paintAnswer(true);
     });
   }
-  function finishAnswer(text, label) {
+  function finishAnswer(text, label, finishState = "done") {
     if (turn.signal.aborted) return;
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
     displayedText = text;
     paintAnswer(false);
     activity.step("output", "Đã hiển thị câu trả lời", `${text.length.toLocaleString("vi-VN")} ký tự.`, "done");
-    activity.finish(label, "done");
+    activity.finish(label, finishState);
   }
   function postChat(payload) {
     return fetch("/api/ai/chat", {
@@ -823,6 +840,7 @@ export async function sendAIChatMessage() {
     }
 
     let fallbackReason = "Hệ thống dùng câu trả lời từ kết quả quét.";
+    let hadEngineFallback = false;
     if (isCloudModel(model)) {
       stage("cloud", "Đang gửi yêu cầu đến Cloud AI", "Gửi câu hỏi và dữ liệu quét tóm tắt qua máy chủ.");
       try {
@@ -843,7 +861,8 @@ export async function sendAIChatMessage() {
           },
           () => stage("cloud", "Đã kết nối Cloud AI", "Đang chờ phần nội dung đầu tiên."),
         );
-        finishAnswer(full, "Đã trả lời bằng Cloud AI");
+        if (isCloudModel(clientAIState.selectedModel)) await evaluateClientAIHardware();
+        finishAnswer(full, "Đã trả lời bằng Cloud AI", "done");
         return;
       } catch (err) {
         if (turn.signal.aborted) return;
@@ -874,6 +893,15 @@ export async function sendAIChatMessage() {
           return;
         }
         fallbackReason = reason;
+        hadEngineFallback = true;
+        if (isCloudModel(clientAIState.selectedModel)) {
+          const badge = document.getElementById("ai-engine-mode-badge");
+          if (badge) {
+            badge.textContent = "Dùng kết quả quét";
+            badge.className =
+              "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
+          }
+        }
         activity.step(
           "cloud",
           "Chưa nhận được câu trả lời từ Cloud AI",
@@ -920,7 +948,7 @@ export async function sendAIChatMessage() {
               }
             }
             if (text.trim() && !_isRefusalOrBrokenLLMReply(text)) {
-              finishAnswer(text.trim(), "Đã trả lời trên máy");
+              finishAnswer(text.trim(), "Đã trả lời trên máy", "done");
               return;
             }
           } catch {}
@@ -940,9 +968,10 @@ export async function sendAIChatMessage() {
         );
       }
       fallbackReason = "Mô hình trên máy chưa tạo được câu trả lời đầy đủ.";
+      hadEngineFallback = true;
     }
     activity.step("fallback", "Dùng câu trả lời từ kết quả quét", fallbackReason, "done");
-    finishAnswer(grounded, "Đã trả lời từ kết quả quét");
+    finishAnswer(grounded, "Đã trả lời từ kết quả quét", hadEngineFallback ? "fallback" : "done");
   } catch (err) {
     if (turn.signal.aborted) return;
     activity.step(

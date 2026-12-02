@@ -162,6 +162,7 @@ class _SidecarRuntime:
         self._proc: subprocess.Popen[bytes] | None = None
         self._state = "disabled"
         self._restore_state = "disabled"
+        self._restored_commit: str | None = None
         self._in_sync = False
         self._probe_ok = False
         self._ready = False
@@ -179,6 +180,7 @@ class _SidecarRuntime:
             self._started = True
             self._stopping = False
             self._state = "starting"
+            self._restored_commit = None
             self._api_key = os.environ.get("BOOTSTRAP_API_KEY", "").strip()
             self._combo_name = os.environ.get("BOOTSTRAP_COMBO_NAME", "").strip() or DEFAULT_COMBO_NAME
             self._port = SIDECAR_PUBLIC_PORT
@@ -214,6 +216,7 @@ class _SidecarRuntime:
                 "ready": ready,
                 "probe_ok": bool(enabled and self._probe_ok and proc_alive),
                 "restore_state": self._restore_state if enabled else "disabled",
+                "restored_commit": self._restored_commit if enabled else None,
                 "in_sync": bool(enabled and self._in_sync and proc_alive),
             }
 
@@ -252,8 +255,10 @@ class _SidecarRuntime:
                     raise RuntimeError("sidecar_exited_during_boot")
                 code, status_doc = _loopback_json("GET", f"{base_url}/_supervisor/status", self._api_key, timeout=5.0)
                 if code == 200 and status_doc.get("ok") is True:
+                    rc = status_doc.get("restoredCommit")
                     with self._lock:
                         self._restore_state = str(status_doc.get("restoreState") or "unknown")
+                        self._restored_commit = rc if isinstance(rc, str) and len(rc) == 40 else None
                         self._in_sync = bool(status_doc.get("inSync"))
                     break
                 time.sleep(0.5)
@@ -350,6 +355,7 @@ class _SidecarRuntime:
             self._stopping = True
             self._ready = False
             self._probe_ok = False
+            self._restored_commit = None
             self._state = "stopped"
             proc = self._proc
         if proc is not None and proc.poll() is None:

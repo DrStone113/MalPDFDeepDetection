@@ -218,7 +218,7 @@ try {
   });
   assert.equal(authed.status, 200);
   const authedJson = await authed.json();
-  assert.deepEqual(authedJson.comboModels, ['cx/gpt-6.2-sol', 'cx/gpt-6-sol', 'qd/auto']);
+  assert.deepEqual(authedJson.comboModels, ['cx/gpt-6-luna', 'cx/gpt-6.1-terra', 'cx/gpt-5.6-luna', 'cx/gpt-5.6-terra', 'qd/auto']);
 
   {
     const db1 = new DatabaseSync(path.join(dir1, 'db', 'data.sqlite'));
@@ -255,6 +255,8 @@ try {
   });
   await sup2.start();
   assert.equal(sup2.getStatus().restoreState, 'restored');
+  const restoredCommitBeforeSync = sup2.getStatus().restoredCommit;
+  assert.equal(restoredCommitBeforeSync, syncMeta.parentCommit);
   {
     const db2 = new DatabaseSync(path.join(dir2, 'db', 'data.sqlite'));
     const row = db2.prepare("SELECT name FROM combos WHERE id = 'c2'").get();
@@ -264,6 +266,8 @@ try {
   }
   await sup2.syncNow();
   const shaAfterNode2 = currentSha;
+  assert.equal(sup2.getStatus().restoredCommit, restoredCommitBeforeSync);
+  assert.notEqual(sup2.getStatus().restoredCommit, shaAfterNode2);
 
   {
     const db1 = new DatabaseSync(path.join(dir1, 'db', 'data.sqlite'));
@@ -326,3 +330,490 @@ try {
     assert res["ok"] is True
     assert res["commitCount"] >= 2
     assert res["elapsedMs"] < 4200
+
+
+def test_supervisor_combo_bootstrap_migration_custom_and_named_override(tmp_path: Path) -> None:
+    mock_child = tmp_path / "mock_combo_child.mjs"
+    mock_child.write_text(
+        """
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+const dataDir = process.env.DATA_DIR;
+fs.mkdirSync(path.join(dataDir, 'db'), { recursive: true });
+const db = new DatabaseSync(path.join(dataDir, 'db', 'data.sqlite'));
+db.exec(`
+  CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT);
+  CREATE TABLE IF NOT EXISTS apiKeys (
+    id TEXT PRIMARY KEY, key TEXT, name TEXT, machineId TEXT,
+    isActive INTEGER, createdAt TEXT, accessRestricted INTEGER, accessAllow TEXT
+  );
+  CREATE TABLE IF NOT EXISTS combos (
+    id TEXT PRIMARY KEY, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT
+  );
+`);
+const server = http.createServer((req, res) => {
+  res.writeHead(200, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({requireLogin: true}));
+});
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+server.listen(Number(process.env.PORT), '127.0.0.1');
+""",
+        encoding="utf-8",
+    )
+
+    harness = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const mod = await import(process.env.SUPERVISOR_URI);
+const root = process.env.TEST_ROOT;
+const mockChild = path.join(root, 'mock_combo_child.mjs');
+const legacyModels = ['cx/gpt-6.2-sol', 'cx/gpt-6-sol', 'qd/auto'];
+const expectedNew = ['cx/gpt-6-luna', 'cx/gpt-6.1-terra', 'cx/gpt-5.6-luna', 'cx/gpt-5.6-terra', 'qd/auto'];
+
+async function freePort() {
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close((err) => err ? reject(err) : resolve(p));
+    });
+  });
+}
+
+function seedDb(dir, comboName, models) {
+  fs.mkdirSync(path.join(dir, 'db'), { recursive: true });
+  const db = new DatabaseSync(path.join(dir, 'db', 'data.sqlite'));
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT);
+    CREATE TABLE IF NOT EXISTS apiKeys (
+      id TEXT PRIMARY KEY, key TEXT, name TEXT, machineId TEXT,
+      isActive INTEGER, createdAt TEXT, accessRestricted INTEGER, accessAllow TEXT
+    );
+    CREATE TABLE IF NOT EXISTS combos (
+      id TEXT PRIMARY KEY, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT
+    );
+  `);
+  db.prepare("INSERT INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES('id1', ?, NULL, ?, 'old', 'old')").run(
+    comboName,
+    JSON.stringify(models),
+  );
+  db.close();
+}
+
+async function runBoot(dir, extraOpts = {}) {
+  const sup = mod.createSupervisor({
+    dataDir: dir,
+    publicPort: await freePort(),
+    publicHost: '127.0.0.1',
+    internalPort: await freePort(),
+    serverCommand: process.execPath,
+    serverArgs: [mockChild],
+    serverCwd: root,
+    bootstrapApiKey: '9r_combo_test_key',
+    autoSync: false,
+    ...extraOpts,
+  });
+  await sup.start();
+  await sup.stop('SIGTERM');
+}
+
+const dirLegacy = path.join(root, 'legacy');
+seedDb(dirLegacy, 'malpdf-default', legacyModels);
+await runBoot(dirLegacy);
+{
+  const db = new DatabaseSync(path.join(dirLegacy, 'db', 'data.sqlite'));
+  const row = db.prepare("SELECT models FROM combos WHERE name = 'malpdf-default'").get();
+  db.close();
+  assert.deepEqual(JSON.parse(row.models), expectedNew);
+}
+
+const dirCustom = path.join(root, 'custom');
+const customModels = ['cx/gpt-5.6-luna', 'qd/auto'];
+seedDb(dirCustom, 'malpdf-default', customModels);
+await runBoot(dirCustom);
+{
+  const db = new DatabaseSync(path.join(dirCustom, 'db', 'data.sqlite'));
+  const row = db.prepare("SELECT models FROM combos WHERE name = 'malpdf-default'").get();
+  db.close();
+  assert.deepEqual(JSON.parse(row.models), customModels);
+}
+
+const dirNamedFresh = path.join(root, 'named_fresh');
+await runBoot(dirNamedFresh, { bootstrapComboName: 'research' });
+{
+  const db = new DatabaseSync(path.join(dirNamedFresh, 'db', 'data.sqlite'));
+  const row = db.prepare("SELECT models FROM combos WHERE name = 'research'").get();
+  db.close();
+  assert.deepEqual(JSON.parse(row.models), expectedNew);
+}
+
+const dirNamedLegacy = path.join(root, 'named_legacy');
+seedDb(dirNamedLegacy, 'research', legacyModels);
+await runBoot(dirNamedLegacy, { bootstrapComboName: 'research' });
+{
+  const db = new DatabaseSync(path.join(dirNamedLegacy, 'db', 'data.sqlite'));
+  const row = db.prepare("SELECT models FROM combos WHERE name = 'research'").get();
+  db.close();
+  assert.deepEqual(JSON.parse(row.models), legacyModels);
+}
+
+console.log(JSON.stringify({ ok: true }));
+"""
+    res = _run_node_harness(harness, tmp_path)
+    assert res["ok"] is True
+
+
+def test_supervisor_auto_sync_disabled_skips_boot_and_shutdown_publish(tmp_path: Path) -> None:
+    mock_child = tmp_path / "mock_autosync_child.mjs"
+    mock_child.write_text(
+        """
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+const dataDir = process.env.DATA_DIR;
+fs.mkdirSync(path.join(dataDir, 'db'), { recursive: true });
+const db = new DatabaseSync(path.join(dataDir, 'db', 'data.sqlite'));
+db.exec(`
+  CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT);
+  CREATE TABLE IF NOT EXISTS apiKeys (
+    id TEXT PRIMARY KEY, key TEXT, name TEXT, machineId TEXT,
+    isActive INTEGER, createdAt TEXT, accessRestricted INTEGER, accessAllow TEXT
+  );
+  CREATE TABLE IF NOT EXISTS combos (
+    id TEXT PRIMARY KEY, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT
+  );
+`);
+const server = http.createServer((req, res) => {
+  res.writeHead(200, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({requireLogin: true}));
+});
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+server.listen(Number(process.env.PORT), '127.0.0.1');
+""",
+        encoding="utf-8",
+    )
+
+    harness = r"""
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const mod = await import(process.env.SUPERVISOR_URI);
+const root = process.env.TEST_ROOT;
+const mockChild = path.join(root, 'mock_autosync_child.mjs');
+
+async function freePort() {
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close((err) => err ? reject(err) : resolve(p));
+    });
+  });
+}
+
+let commitCount = 0;
+let currentSha = '2'.repeat(40);
+const hubServer = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/api/datasets/DrStone113/malpdf-9router-state') {
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({ sha: currentSha, siblings: [] }));
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/api/datasets/DrStone113/malpdf-9router-state/commit/main') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      commitCount += 1;
+      currentSha = String(commitCount + 10).padStart(40, '0');
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({ commitOid: currentSha }));
+    });
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+await new Promise((r) => hubServer.listen(0, '127.0.0.1', r));
+const hubUrl = `http://127.0.0.1:${hubServer.address().port}`;
+const bootstrapKey = '9r_autosync_off_key';
+
+try {
+  const pub1 = await freePort();
+  const dir1 = path.join(root, 'n1');
+  const sup1 = mod.createSupervisor({
+    dataDir: dir1,
+    publicPort: pub1,
+    publicHost: '127.0.0.1',
+    internalPort: await freePort(),
+    serverCommand: process.execPath,
+    serverArgs: [mockChild],
+    serverCwd: root,
+    hfStateRepo: 'DrStone113/malpdf-9router-state',
+    hfSyncToken: 'hf_mock_token',
+    stateEncryptionKey: 'unit-test-encryption-secret-32bytes',
+    hfHubBaseUrl: hubUrl,
+    bootstrapApiKey: bootstrapKey,
+    autoSync: false,
+    syncIntervalMs: 100,
+    shutdownBudgetMs: 2500,
+  });
+  await sup1.start();
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(commitCount, 0);
+  {
+    const db1 = new DatabaseSync(path.join(dir1, 'db', 'data.sqlite'));
+    db1.prepare("INSERT INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES('c_unpub', 'unpub', NULL, '[]', 'now', 'now')").run();
+    db1.close();
+  }
+  await sup1.stop('SIGTERM');
+  assert.equal(commitCount, 0);
+
+  const pub2 = await freePort();
+  const dir2 = path.join(root, 'n2');
+  const sup2 = mod.createSupervisor({
+    dataDir: dir2,
+    publicPort: pub2,
+    publicHost: '127.0.0.1',
+    internalPort: await freePort(),
+    serverCommand: process.execPath,
+    serverArgs: [mockChild],
+    serverCwd: root,
+    hfStateRepo: 'DrStone113/malpdf-9router-state',
+    hfSyncToken: 'hf_mock_token',
+    stateEncryptionKey: 'unit-test-encryption-secret-32bytes',
+    hfHubBaseUrl: hubUrl,
+    bootstrapApiKey: bootstrapKey,
+    autoSync: false,
+    syncIntervalMs: 60000,
+    shutdownBudgetMs: 2500,
+  });
+  await sup2.start();
+  assert.equal(commitCount, 0);
+  const syncResp = await fetch(`http://127.0.0.1:${pub2}/_supervisor/sync`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bootstrapKey}` },
+  });
+  assert.equal(syncResp.status, 200);
+  const syncBody = await syncResp.json();
+  assert.equal(syncBody.ok, true);
+  assert.equal(commitCount, 1);
+  await sup2.stop('SIGTERM');
+  assert.equal(commitCount, 1);
+
+  console.log(JSON.stringify({ ok: true, commitCount }));
+} finally {
+  hubServer.closeAllConnections?.();
+  hubServer.close();
+}
+"""
+    res = _run_node_harness(harness, tmp_path)
+    assert res["ok"] is True
+    assert res["commitCount"] == 1
+
+
+def test_supervisor_local_interactive_staging_skips_local_login_and_locks_snapshot_auth(tmp_path: Path) -> None:
+    mock_child = tmp_path / "mock_9router_interactive.mjs"
+    mock_child.write_text(
+        """
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+const port = Number(process.env.PORT);
+const host = process.env.HOSTNAME || '127.0.0.1';
+const dataDir = process.env.DATA_DIR;
+let db = null;
+
+function ensureSchema() {
+  if (db) return db;
+  fs.mkdirSync(path.join(dataDir, 'db'), { recursive: true });
+  db = new DatabaseSync(path.join(dataDir, 'db', 'data.sqlite'));
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT);
+    CREATE TABLE IF NOT EXISTS apiKeys (
+      id TEXT PRIMARY KEY, key TEXT, name TEXT, machineId TEXT,
+      isActive INTEGER, createdAt TEXT, accessRestricted INTEGER, accessAllow TEXT
+    );
+    CREATE TABLE IF NOT EXISTS combos (
+      id TEXT PRIMARY KEY, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT
+    );
+  `);
+  return db;
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/api/settings/require-login') {
+    const conn = ensureSchema();
+    const row = conn.prepare('SELECT data FROM settings WHERE id = 1').get();
+    const parsed = row ? JSON.parse(row.data) : {};
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({requireLogin: parsed.requireLogin ?? true, requireApiKey: parsed.requireApiKey ?? true}));
+    return;
+  }
+  res.writeHead(200, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({ok: true}));
+});
+
+process.on('SIGTERM', () => { server.close(() => process.exit(0)); });
+server.listen(port, host);
+""",
+        encoding="utf-8",
+    )
+
+    harness = r"""
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import path from 'node:path';
+import net from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
+
+const mod = await import(process.env.SUPERVISOR_URI);
+const root = process.env.TEST_ROOT;
+const mockChild = path.join(root, 'mock_9router_interactive.mjs');
+
+async function freePort() {
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close((err) => err ? reject(err) : resolve(p));
+    });
+  });
+}
+
+let currentSha = '7'.repeat(40);
+let storedStateBuf = null;
+const stateSecret = 'interactive-staging-secret-32bytes!';
+const bootstrapKey = '9r_interactive_bootstrap_key_val';
+
+const hubServer = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/api/datasets/DrStone113/malpdf-9router-state') {
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({ sha: currentSha, siblings: [] }));
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/api/datasets/DrStone113/malpdf-9router-state/commit/main') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const lines = Buffer.concat(chunks).toString('utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+      const fileEntry = lines.find((x) => x.key === 'file');
+      storedStateBuf = Buffer.from(fileEntry.value.content, 'base64');
+      currentSha = '8'.repeat(40);
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({commitOid: currentSha}));
+    });
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+await new Promise((r) => hubServer.listen(0, '127.0.0.1', r));
+const hubUrl = `http://127.0.0.1:${hubServer.address().port}`;
+
+try {
+  await assert.rejects(
+    mod.createSupervisor({
+      dataDir: path.join(root, 'bad_host'),
+      publicPort: await freePort(),
+      publicHost: '0.0.0.0',
+      internalPort: await freePort(),
+      serverCommand: process.execPath,
+      serverArgs: [mockChild],
+      serverCwd: root,
+      autoSync: false,
+      localInteractiveStaging: true,
+      bootstrapApiKey: bootstrapKey,
+    }).start(),
+    /localInteractiveStaging requires loopback host and autoSync=false/,
+  );
+
+  await assert.rejects(
+    mod.createSupervisor({
+      dataDir: path.join(root, 'bad_autosync'),
+      publicPort: await freePort(),
+      publicHost: '127.0.0.1',
+      internalPort: await freePort(),
+      serverCommand: process.execPath,
+      serverArgs: [mockChild],
+      serverCwd: root,
+      autoSync: true,
+      localInteractiveStaging: true,
+      bootstrapApiKey: bootstrapKey,
+    }).start(),
+    /localInteractiveStaging requires loopback host and autoSync=false/,
+  );
+
+  const pub = await freePort();
+  const dir = path.join(root, 'ok_staging');
+  const sup = mod.createSupervisor({
+    dataDir: dir,
+    publicPort: pub,
+    publicHost: '127.0.0.1',
+    internalPort: await freePort(),
+    serverCommand: process.execPath,
+    serverArgs: [mockChild],
+    serverCwd: root,
+    hfStateRepo: 'DrStone113/malpdf-9router-state',
+    hfSyncToken: 'hf_mock_token',
+    stateEncryptionKey: stateSecret,
+    hfHubBaseUrl: hubUrl,
+    bootstrapApiKey: bootstrapKey,
+    autoSync: false,
+    localInteractiveStaging: true,
+    shutdownBudgetMs: 2500,
+  });
+  await sup.start();
+
+  const localLogin = await (await fetch(`http://127.0.0.1:${pub}/api/settings/require-login`)).json();
+  assert.equal(localLogin.requireLogin, false);
+  assert.equal(localLogin.requireApiKey, true);
+
+  const syncResp = await fetch(`http://127.0.0.1:${pub}/_supervisor/sync`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bootstrapKey}` },
+  });
+  assert.equal(syncResp.status, 200);
+  const syncDoc = await syncResp.json();
+  assert.equal(syncDoc.ok, true);
+
+  const stillUnlockedLocally = await (await fetch(`http://127.0.0.1:${pub}/api/settings/require-login`)).json();
+  assert.equal(stillUnlockedLocally.requireLogin, false);
+
+  await sup.stop('SIGTERM');
+
+  const decrypted = mod.decryptStateBundle(storedStateBuf, stateSecret);
+  const snapDbPath = path.join(root, 'decrypted_snap.sqlite');
+  const fs = await import('node:fs');
+  fs.writeFileSync(snapDbPath, Buffer.from(decrypted.files['db/data.sqlite'], 'base64'));
+  const snapDb = new DatabaseSync(snapDbPath, { readOnly: true });
+  const snapSettings = JSON.parse(snapDb.prepare('SELECT data FROM settings WHERE id = 1').get().data);
+  snapDb.close();
+  assert.equal(snapSettings.requireLogin, true);
+  assert.equal(snapSettings.requireApiKey, true);
+
+  console.log(JSON.stringify({ ok: true, snapSettings }));
+} finally {
+  hubServer.closeAllConnections?.();
+  hubServer.close();
+}
+"""
+    res = _run_node_harness(harness, tmp_path)
+    assert res["ok"] is True
+    assert res["snapSettings"]["requireLogin"] is True
+    assert res["snapSettings"]["requireApiKey"] is True

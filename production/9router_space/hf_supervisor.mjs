@@ -11,6 +11,9 @@ export const STATE_MAGIC = Buffer.from("9RSTATE1", "ascii");
 export const ALLOWED_STATE_FILES = ["db/data.sqlite", "machine-id", "jwt-secret", "auth/cli-secret"];
 
 const DB_FILE = "db/data.sqlite";
+const DEFAULT_COMBO_NAME = "malpdf-default";
+const DEFAULT_COMBO_MODELS = "cx/gpt-6-luna,cx/gpt-6.1-terra,cx/gpt-5.6-luna,cx/gpt-5.6-terra,qd/auto";
+const LEGACY_DEFAULT_COMBO_MODELS = JSON.stringify(["cx/gpt-6.2-sol", "cx/gpt-6-sol", "qd/auto"]);
 const STATE_FILES = new Set(ALLOWED_STATE_FILES);
 const STATE_LIMIT = 64 * 1024 * 1024;
 const SCHEMA = {
@@ -159,7 +162,7 @@ function restoreFiles(dataDir, files) {
   }
 }
 
-function bootstrap(dbPath, dataDir, machineIdSalt, apiKey, comboName, models) {
+function bootstrap(dbPath, dataDir, machineIdSalt, apiKey, comboName, models, { requireLogin = true } = {}) {
   const machineFile = statePath(dataDir, "machine-id");
   try {
     fs.writeFileSync(machineFile, crypto.randomUUID(), { flag: "wx", mode: 0o600 });
@@ -175,7 +178,7 @@ function bootstrap(dbPath, dataDir, machineIdSalt, apiKey, comboName, models) {
     const row = db.prepare("SELECT data FROM settings WHERE id = 1").get();
     const settings = JSON.parse(row?.data ?? "{}");
     if (!isObject(settings)) throw new Error("Invalid 9Router settings");
-    settings.requireLogin = true;
+    settings.requireLogin = Boolean(requireLogin);
     settings.requireApiKey = true;
     db.prepare("INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data").run(
       JSON.stringify(settings),
@@ -194,14 +197,28 @@ function bootstrap(dbPath, dataDir, machineIdSalt, apiKey, comboName, models) {
         ).run(crypto.randomUUID(), apiKey, machineId, now);
       }
     }
-    if (comboName && models.length && !db.prepare("SELECT id FROM combos WHERE name = ?").get(comboName)) {
-      db.prepare("INSERT INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES(?, ?, NULL, ?, ?, ?)").run(
-        crypto.randomUUID(),
-        comboName,
-        JSON.stringify(models),
-        now,
-        now,
-      );
+    if (comboName && models.length) {
+      const serializedModels = JSON.stringify(models);
+      const existingCombo = db.prepare("SELECT id, models FROM combos WHERE name = ?").get(comboName);
+      if (!existingCombo) {
+        db.prepare("INSERT INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES(?, ?, NULL, ?, ?, ?)").run(
+          crypto.randomUUID(),
+          comboName,
+          serializedModels,
+          now,
+          now,
+        );
+      } else if (
+        comboName === DEFAULT_COMBO_NAME &&
+        existingCombo.models === LEGACY_DEFAULT_COMBO_MODELS &&
+        serializedModels !== LEGACY_DEFAULT_COMBO_MODELS
+      ) {
+        db.prepare("UPDATE combos SET models = ?, updatedAt = ? WHERE id = ?").run(
+          serializedModels,
+          now,
+          existingCombo.id,
+        );
+      }
     }
     db.exec("COMMIT");
   });
@@ -239,6 +256,23 @@ function proxy(req, res, port) {
 function makeSnapshot(dataDir, temp, previousDigest, secret) {
   for (const suffix of ["", "-wal", "-shm"]) statePath(dataDir, DB_FILE + suffix);
   useDatabase(path.join(dataDir, DB_FILE), (db) => db.prepare("VACUUM INTO ?").run(temp), true);
+  // Enforce locked auth flags directly on the isolated snapshot before reading bytes for encryption.
+  useDatabase(temp, (db) => {
+    const row = db.prepare("SELECT data FROM settings WHERE id = 1").get();
+    const settings = JSON.parse(row?.data ?? "{}");
+    if (!isObject(settings)) throw new Error("Invalid 9Router settings in snapshot");
+    if (settings.requireLogin !== true || settings.requireApiKey !== true) {
+      settings.requireLogin = true;
+      settings.requireApiKey = true;
+      db.prepare("INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data").run(
+        JSON.stringify(settings),
+      );
+    }
+    const verified = JSON.parse(db.prepare("SELECT data FROM settings WHERE id = 1").get()?.data ?? "{}");
+    if (verified.requireLogin !== true || verified.requireApiKey !== true) {
+      throw new Error("Snapshot auth settings verification failed");
+    }
+  });
   const files = { [DB_FILE]: fs.readFileSync(temp) };
   for (const name of STATE_FILES) {
     if (name === DB_FILE) continue;
@@ -313,8 +347,10 @@ export function createSupervisor(options = {}) {
     hfHubBaseUrl = env.HF_HUB_BASE_URL || "https://huggingface.co",
     bootstrapApiKey = env.BOOTSTRAP_API_KEY || "",
     machineIdSalt = env.MACHINE_ID_SALT || "endpoint-proxy-salt",
-    bootstrapComboName = env.BOOTSTRAP_COMBO_NAME || "malpdf-default",
-    bootstrapComboModels = env.BOOTSTRAP_COMBO_MODELS || "cx/gpt-6.2-sol,cx/gpt-6-sol,qd/auto",
+    bootstrapComboName = env.BOOTSTRAP_COMBO_NAME || DEFAULT_COMBO_NAME,
+    bootstrapComboModels = env.BOOTSTRAP_COMBO_MODELS || DEFAULT_COMBO_MODELS,
+    autoSync = env.SUPERVISOR_AUTO_SYNC !== "0",
+    localInteractiveStaging = env.LOCAL_INTERACTIVE_STAGING === "1",
     syncIntervalMs = Number(env.SYNC_INTERVAL_SEC || 180) * 1000,
     startupTimeoutMs = 45000,
     shutdownBudgetMs = 8500,
@@ -335,6 +371,7 @@ export function createSupervisor(options = {}) {
   let canSyncRemote = false;
   let inSync = false;
   let parentCommit = null;
+  let restoredCommit = null;
   let lastSyncedDigest = null;
   let lastSyncedAt = null;
   let child;
@@ -349,7 +386,7 @@ export function createSupervisor(options = {}) {
   let syncPromise;
 
   function getStatus() {
-    return { restoreState, canSyncRemote, inSync, parentCommit, lastSyncedDigest, lastSyncedAt };
+    return { restoreState, canSyncRemote, inSync, parentCommit, restoredCommit, lastSyncedDigest, lastSyncedAt };
   }
 
   async function fetchRestore(url, read) {
@@ -391,9 +428,11 @@ export function createSupervisor(options = {}) {
         restoreFiles(root, files);
         lastSyncedDigest = snapshotDigest(files);
         restoreState = "restored";
+        restoredCommit = meta.sha;
         inSync = true;
       } else {
         restoreState = "first_boot";
+        restoredCommit = null;
         inSync = false;
       }
       parentCommit = meta.sha;
@@ -401,6 +440,7 @@ export function createSupervisor(options = {}) {
     } catch {
       canSyncRemote = false;
       inSync = false;
+      restoredCommit = null;
       restoreState = "degraded";
       console.warn("9Router state restore could not be confirmed. Remote sync is disabled.");
     }
@@ -545,6 +585,9 @@ export function createSupervisor(options = {}) {
 
   async function run() {
     startup.signal.throwIfAborted();
+    if (localInteractiveStaging && (publicHost !== "127.0.0.1" || autoSync)) {
+      throw new Error("localInteractiveStaging requires loopback host and autoSync=false");
+    }
     for (const directory of ["", "db", "auth"]) {
       fs.mkdirSync(statePath(root, directory), { recursive: true, mode: 0o700 });
     }
@@ -578,7 +621,9 @@ export function createSupervisor(options = {}) {
     });
     await waitForSchema();
     startup.signal.throwIfAborted();
-    bootstrap(dbPath, root, machineIdSalt, apiKey, bootstrapComboName.trim(), models);
+    bootstrap(dbPath, root, machineIdSalt, apiKey, bootstrapComboName.trim(), models, {
+      requireLogin: !localInteractiveStaging,
+    });
     server = http.createServer(handleRequest);
     await new Promise((resolve, reject) => {
       const signal = startup.signal;
@@ -592,11 +637,13 @@ export function createSupervisor(options = {}) {
     });
     startup.signal.throwIfAborted();
     ready = true;
-    timer = setInterval(() => {
-      void syncNow();
-    }, syncIntervalMs).unref();
-    await syncNow();
-    startup.signal.throwIfAborted();
+    if (autoSync) {
+      timer = setInterval(() => {
+        void syncNow();
+      }, syncIntervalMs).unref();
+      await syncNow();
+      startup.signal.throwIfAborted();
+    }
   }
 
   async function shutdown() {
@@ -622,7 +669,7 @@ export function createSupervisor(options = {}) {
       }
     }
     const rem = deadline - Date.now() - 250;
-    if (!syncPromise && canSyncRemote && ready && rem > 300) {
+    if (autoSync && !syncPromise && canSyncRemote && ready && rem > 300) {
       if (!(await wait(beginSync(AbortSignal.timeout(rem)), rem)) && syncPromise) {
         activeSyncController.abort();
         await wait(syncPromise, 200);
