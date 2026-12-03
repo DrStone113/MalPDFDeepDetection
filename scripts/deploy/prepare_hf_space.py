@@ -25,6 +25,14 @@ def _sha256_lf(path: Path) -> str:
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
+def _prune_bytecode(root: Path) -> None:
+    for pyc in list(root.rglob("*.py[co]")):
+        pyc.unlink(missing_ok=True)
+    for cache_dir in sorted(root.rglob("__pycache__"), key=lambda p: len(p.parts), reverse=True):
+        if cache_dir.is_dir():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+
+
 def copy_clean_tree(src: Path, dst: Path) -> None:
     if dst.exists():
         shutil.rmtree(dst)
@@ -153,7 +161,11 @@ def verify_bundle_manifest_integrity(target_dir: Path) -> None:
         import os
         import subprocess
 
-        smoke_env = {**os.environ, "MALPDF_REVIEWED_FIXTURES": str(REPO_ROOT / "tests" / "fixtures")}
+        smoke_env = {
+            **os.environ,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "MALPDF_REVIEWED_FIXTURES": str(REPO_ROOT / "tests" / "fixtures"),
+        }
         smoke_code = (
             "import json, sys; from pathlib import Path; "
             f"b = Path({str(target_dir)!r}); sys.path[:0] = [str(b), str(b / 'src')]; "
@@ -178,7 +190,7 @@ def verify_bundle_manifest_integrity(target_dir: Path) -> None:
             f"assert tuple(h['id'] for h in rb.threat_taxonomy['ml_label_predictions']) == {EXPECTED_MULTILABEL_HEAD_IDS_V4!r}; "
             "assert rt.threat_taxonomy['detected_count'] >= 4"
         )
-        subprocess.run([sys.executable, "-c", smoke_code], check=True, env=smoke_env)
+        subprocess.run([sys.executable, "-B", "-c", smoke_code], check=True, env=smoke_env)
     if not (target_dir / "sidecar_9router.py").is_file():
         raise ValueError("hf_bundle_missing_sidecar_9router")
     if not (target_dir / "9router_space" / "hf_supervisor.mjs").is_file():
@@ -225,6 +237,7 @@ def prepare_bundle(target_dir: Path) -> None:
     copy_clean_tree(PROD_DIR / "models", target_dir / "models")
     copy_clean_tree(REPO_ROOT / "src" / "malpdf", target_dir / "src" / "malpdf")
     verify_bundle_manifest_integrity(target_dir)
+    _prune_bytecode(target_dir)
 
     gitattr_path = target_dir / ".gitattributes"
     existing_lines: list[str] = []
