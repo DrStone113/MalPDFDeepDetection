@@ -28,6 +28,7 @@ from malpdf.scanner.uri_lexical import (
     is_bare_dual_use_hosted_uri,
     is_bare_public_shortener_uri,
     is_scorable_http_uri,
+    is_uncorroborated_clean_passive_uri,
     is_xml_xmp_namespace_uri,
     uri_provenance_key,
     uri_source_priority,
@@ -386,7 +387,11 @@ class URILexicalHeadScorer:
     def _routes_to_gated_tier(cand_url: str, cand_sources: set[str]) -> bool:
         if not cand_sources or not (cand_sources <= ELIGIBLE_GATED_ROUTING_SOURCES):
             return False
-        return is_bare_dual_use_hosted_uri(cand_url) or is_bare_public_shortener_uri(cand_url)
+        return (
+            is_bare_dual_use_hosted_uri(cand_url)
+            or is_bare_public_shortener_uri(cand_url)
+            or is_uncorroborated_clean_passive_uri(cand_url)
+        )
 
     def _evaluate_pdf_candidates(
         self,

@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import io
 import json
-from pathlib import Path
+import math
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
 
 import pytest
-import torch
 
 from malpdf.cdr.fixtures import load_real_benign_bytes, load_real_threat_bytes
 from malpdf.scanner.engine import MalPDFScannerEngine, ScanResult
@@ -74,7 +73,8 @@ def test_energy_ood_calculation():
     assert not is_ood_high
 
     energy_uncertain, is_ood_uncertain = scanner.calculate_energy_ood(logit=0.0)
-    assert energy_uncertain >= -0.75
+    assert energy_uncertain == pytest.approx(round(-scanner.temperature * math.log(2.0), 4), abs=1e-4)
+    assert energy_uncertain > scanner.ood_threshold
     assert is_ood_uncertain
 
 
@@ -86,9 +86,7 @@ def test_forensic_attribution_engine(tmp_path: Path):
             {"kind": "action", "evidence_id": "action:open_action"},
         ],
         "raw_edges": [{"source": "catalog:root", "target": "action:open_action"}],
-        "extracted_scripts": [
-            {"script_id": "s1", "parent_id": "action:open_action", "code": "eval('app.alert(1);');"}
-        ],
+        "extracted_scripts": [{"script_id": "s1", "parent_id": "action:open_action", "code": "eval('app.alert(1);');"}],
     }
 
     explanation = engine.explain(mock_data, malware_prob=0.95)
@@ -182,6 +180,7 @@ def test_scanner_latency_benchmark():
         t0 = time.perf_counter()
         res = scanner.scan_bytes(data, file_name="benchmark.pdf")
         latencies.append((time.perf_counter() - t0) * 1000)
+        assert res.verdict == "MALICIOUS"
 
     avg_latency = sum(latencies) / len(latencies)
     assert avg_latency < 250.0

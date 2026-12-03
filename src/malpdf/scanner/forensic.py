@@ -23,6 +23,11 @@ from malpdf.scanner.static_evidence import (
     compute_benign_structural_consistency,
     fuse_neural_and_static_evidence,
 )
+from malpdf.scanner.uri_lexical import (
+    has_brand_typosquat_or_homoglyph,
+    is_allowlisted_uri,
+    is_bare_dual_use_hosted_uri,
+)
 from malpdf.static.js_semantics import SemanticBudget, SemanticLimits, analyze_js_tree
 from malpdf.static.js_semantics import children as js_children
 
@@ -378,24 +383,94 @@ def evaluate_javascript_semantics(
     }
 
 
-def _has_hex_escaped_triggers(evasion_audit: dict[str, Any], *, password_locked: bool = False) -> bool:
+def _accounted_benign_hex_triggers(ingest_data: dict[str, Any] | None) -> set[str]:
+    if not isinstance(ingest_data, dict):
+        return set()
+    evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
+    if (
+        evasion_audit.get("hex_escaped_inspection_complete", True) is not True
+        or evasion_audit.get("objstm_unpack_complete", True) is not True
+        or bool(evasion_audit.get("hex_escaped_syntax_evasion"))
+        or bool((ingest_data.get("encryption_analysis") or {}).get("password_locked"))
+        or bool((ingest_data.get("differential_analysis") or {}).get("has_differential_evasion"))
+    ):
+        return set()
+    non_js = set(ingest_data.get("non_js_triggers") or ())
+    if non_js.intersection(
+        {"action_inspection_limit", "supplemental_inspection_incomplete", "javascript_body_unavailable"}
+    ):
+        return set()
+    scripts = ingest_data.get("extracted_scripts") or []
+    records = ingest_data.get("raw_records") or []
+    if scripts or any(record.get("is_threat_trigger") for record in records):
+        return set()
+    raw_tokens = ingest_data.get("raw_tokens") or {}
+    audit = ingest_data.get("structural_audit") or {}
+    stream_interior = audit.get("stream_interior_tokens") or {}
+
+    def effective_tok(name: str) -> int:
+        return max(0, int(raw_tokens.get(name, 0)) - int(stream_interior.get(name, 0)))
+
+    if effective_tok("JS") > 0 or effective_tok("JavaScript") > 0:
+        return set()
+
+    threat_non_js = non_js - _NON_THREAT_AUDIT_MARKERS
+    catalog_actions = [record for record in records if record.get("evidence_id") in _CATALOG_ACTION_TOKENS]
+    benign_catalog_ids = {record["evidence_id"] for record in catalog_actions if _is_benign_catalog_action(record)}
+    all_catalog_benign = all(_is_benign_catalog_action(record) for record in catalog_actions)
+    inspected_oa = max(
+        int("action:open_action" in benign_catalog_ids), int(audit.get("inspected_benign_openaction_tokens", 0))
+    )
+    inspected_aa = max(int("action:aa" in benign_catalog_ids), int(audit.get("inspected_benign_aa_tokens", 0)))
+    inspected_acro = int(audit.get("inspected_acroform_tokens", 0))
+    no_xfa_present = (
+        not (ingest_data.get("xfa_analysis") or {}).get("present")
+        and not effective_tok("XFA")
+        and not any(record.get("evidence_id") == "script:acroform_xfa" for record in records)
+    )
+
+    accounted: set[str] = set()
+    if all_catalog_benign and "/OpenAction" not in threat_non_js and 0 < effective_tok("OpenAction") <= inspected_oa:
+        accounted.add("OpenAction")
+    if all_catalog_benign and "/AA" not in threat_non_js and 0 < effective_tok("AA") <= inspected_aa:
+        accounted.add("AA")
+    acro_total = effective_tok("AcroForm") + effective_tok("Acroform")
+    if no_xfa_present and 0 < acro_total <= inspected_acro:
+        accounted.update({"AcroForm", "Acroform"})
+    return accounted
+
+
+def _has_hex_escaped_triggers(
+    evasion_audit: dict[str, Any],
+    *,
+    password_locked: bool = False,
+    ingest_data: dict[str, Any] | None = None,
+) -> bool:
+    accounted = _accounted_benign_hex_triggers(ingest_data)
     if "hex_escaped_triggers" in evasion_audit:
-        if evasion_audit.get("hex_escaped_triggers"):
+        if set(evasion_audit.get("hex_escaped_triggers") or ()) - accounted:
             return True
         if not password_locked and evasion_audit.get("hex_escaped_syntax_evasion"):
             return True
         return False
-    return bool(evasion_audit.get("hex_escaped_names_decoded") and evasion_audit.get("recovered_hidden_triggers"))
+    recovered = set(evasion_audit.get("recovered_hidden_triggers") or ()) - accounted
+    return bool(evasion_audit.get("hex_escaped_names_decoded") and recovered)
 
 
-def _has_hex_escape_inspection_gap(evasion_audit: dict[str, Any]) -> bool:
+def _has_hex_escape_inspection_gap(
+    evasion_audit: dict[str, Any],
+    *,
+    ingest_data: dict[str, Any] | None = None,
+) -> bool:
     if (
         evasion_audit.get("hex_escaped_inspection_complete", True) is not True
         or evasion_audit.get("objstm_unpack_complete", True) is not True
+        or bool(evasion_audit.get("hex_escaped_syntax_evasion"))
     ):
         return True
     if "hex_escaped_triggers" in evasion_audit:
-        return bool(evasion_audit.get("hex_escaped_triggers"))
+        accounted = _accounted_benign_hex_triggers(ingest_data)
+        return bool(set(evasion_audit.get("hex_escaped_triggers") or ()) - accounted)
     return bool(evasion_audit.get("hex_escaped_names_decoded"))
 
 
@@ -409,7 +484,7 @@ def invalidate_incomplete_javascript_verification(ingest_data: dict[str, Any]) -
     gaps = non_js.intersection(
         {"javascript_body_unavailable", "action_inspection_limit", "supplemental_inspection_incomplete"}
     )
-    if _has_hex_escape_inspection_gap(evasion_audit):
+    if _has_hex_escape_inspection_gap(evasion_audit, ingest_data=ingest_data):
         gaps.add("hex_escaped_pdf_names")
     if xfa.get("present") or xfa.get("anomalies"):
         gaps.add("xfa_javascript_unverified")
@@ -593,12 +668,12 @@ _LEXICAL_LURE_PATH = re.compile(
     re.IGNORECASE,
 )
 _PHISHING_SHORTENERS = frozenset(
-    "bit.ly tinyurl.com t.co cutt.ly is.gd rebrand.ly tiny.cc wp.me ngrok-free.app trycloudflare.com".split()
+    "bit.ly tinyurl.com t.co cutt.ly is.gd rebrand.ly tiny.cc wp.me ngrok-free.app trycloudflare.com gradio.live".split()
 )
 _USER_CONTENT_OR_REDIRECT_HOSTS = frozenset(
     """
     forms.gle forms.office.com 1drv.ms lnkd.in rb.gy ow.ly shorturl.at tiny.cc wp.me canva.site notion.site web.app
-    firebaseapp.com workers.dev pages.dev netlify.app vercel.app
+    firebaseapp.com workers.dev pages.dev netlify.app vercel.app gradio.live
     blob.core.windows.net core.windows.net azurewebsites.net cloudapp.azure.com
     s3.amazonaws.com firebasestorage.googleapis.com storage.googleapis.com
     googleusercontent.com appspot.com github.io
@@ -1031,6 +1106,12 @@ def is_suspicious_uri(
         matched_brands
         and any(not _is_owned_brand(b) for b in matched_brands)
         and (untrusted or len(matched_brands) > 1)
+    ) or (
+        bool(brand_host)
+        and untrusted
+        and not is_auth_institution
+        and not is_allowlisted_uri(sanitized_norm)
+        and has_brand_typosquat_or_homoglyph(host, brand_host)
     ):
         reasons.append("brand_impersonation_host")
 
@@ -1075,8 +1156,15 @@ def is_suspicious_uri(
 
     lure_path_hit = bool(_LEXICAL_LURE_PATH.search(host + "/" + unq_path.lower()))
     host_digits = sum(1 for ch in host if ch.isdigit())
+    bare_dual_use_project = bool(
+        not lure_path_hit
+        and tld not in _HIGH_RISK_URI_TLDS
+        and not lure_phrases
+        and is_bare_dual_use_hosted_uri(sanitized_norm)
+    )
     if (
         untrusted
+        and not bare_dual_use_project
         and parts.scheme in {"http", "https"}
         and (
             (tld in _HIGH_RISK_URI_TLDS and lure_path_hit)
@@ -1169,7 +1257,7 @@ def _reconcile_semantic_verdict(
         hardening_reasons.add("/Launch")
     password_locked = bool(ingest_data.get("encryption_analysis", {}).get("password_locked"))
     evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
-    if _has_hex_escaped_triggers(evasion_audit, password_locked=password_locked):
+    if _has_hex_escaped_triggers(evasion_audit, password_locked=password_locked, ingest_data=ingest_data):
         hardening_reasons.add("hex_escaped_trigger_evasion")
     js = ingest_data["js_semantics"]
     raw_tokens = ingest_data["raw_tokens"]
@@ -1315,7 +1403,7 @@ def _reconcile_semantic_verdict(
             or ingest_data.get("xfa_analysis", {}).get("present")
             or ingest_data.get("qr_analysis", {}).get("suspicious_uris")
             or ingest_data.get("signature_matches")
-            or _has_hex_escape_inspection_gap(ingest_data.get("evasion_unpack_audit") or {})
+            or _has_hex_escape_inspection_gap(ingest_data.get("evasion_unpack_audit") or {}, ingest_data=ingest_data)
             or any(record.get("is_threat_trigger") for record in records)
             or len(benign_nav_indices) != len(catalog_action_records)
             or not 0 < len(benign_nav_indices) < len(records)
@@ -1420,7 +1508,7 @@ def reconcile_taxonomy_observations(
     password_locked = ingest_data.get("encryption_analysis", {}).get("password_locked")
     js_semantics = ingest_data.get("js_semantics", {})
     evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
-    hex_gap = _has_hex_escape_inspection_gap(evasion_audit)
+    hex_gap = _has_hex_escape_inspection_gap(evasion_audit, ingest_data=ingest_data)
     verified_benign_js = bool(js_semantics.get("is_verified_benign_js")) and not hex_gap
     if (
         verdict == "BENIGN"
@@ -1450,7 +1538,10 @@ def reconcile_taxonomy_observations(
     codec_reasons = sorted(
         {f"{item['codec']}: {', '.join(item['reason_codes'])}" for item in ingest_data.get("codec_anomalies", [])}
     )
-    effective_recovered = list(evasion_audit.get("recovered_hidden_triggers", []))
+    accounted_hex = _accounted_benign_hex_triggers(ingest_data)
+    effective_recovered = [
+        tok for tok in evasion_audit.get("recovered_hidden_triggers", []) if tok not in accounted_hex
+    ]
     records = ingest_data.get("raw_records") or []
     raw_tokens = ingest_data.get("raw_tokens") or {}
     audit = ingest_data.get("structural_audit") or {}
@@ -1573,7 +1664,9 @@ def reconcile_taxonomy_observations(
         and not any(record.get("action_type") in {"/SubmitForm", "/GoToR"} for record in records)
         and max(len(ingest_data.get("extracted_uris", ())), int(ingest_data.get("inspected_uri_tokens", 0)))
         >= effective_tok("URI"),
-        "structural_parser_evasion": not evasion_audit.get("hex_escaped_names_decoded")
+        "structural_parser_evasion": (
+            not evasion_audit.get("hex_escaped_names_decoded") or "hex_escaped_triggers" in evasion_audit
+        )
         and not hex_gap
         and not effective_recovered
         and not any(
@@ -1605,7 +1698,7 @@ def _has_complete_zero_js_coverage(ingest_data: dict[str, Any]) -> bool:
         or encryption.get("password_locked", False)
         or (bool(encryption) and encryption.get("graph_inspected") is not True)
         or evasion_audit.get("objstm_unpack_complete", True) is not True
-        or _has_hex_escape_inspection_gap(evasion_audit)
+        or _has_hex_escape_inspection_gap(evasion_audit, ingest_data=ingest_data)
         or bool(differential.get("has_differential_evasion"))
         or bool(differential.get("anomalies"))
         or bool(ingest_data.get("codec_anomalies"))

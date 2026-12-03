@@ -109,6 +109,7 @@ _SHARED_USER_CONTENT_ROOTS: frozenset[str] = frozenset(
     sharepoint.com amazonaws.com s3.amazonaws.com
     firebaseapp.com firebasestorage.googleapis.com storage.googleapis.com googleapis.com
     web.app dropbox.com canva.site notion.site workers.dev pages.dev netlify.app vercel.app
+    hf.space gradio.live streamlit.app onrender.com up.railway.app railway.app fly.dev deno.dev codeberg.page
     blob.core.windows.net core.windows.net
     bit.ly tinyurl.com t.co cutt.ly is.gd rebrand.ly ngrok-free.app trycloudflare.com
     forms.gle 1drv.ms lnkd.in rb.gy ow.ly shorturl.at
@@ -142,6 +143,7 @@ _DUAL_USE_BENIGN_HOSTING_ROOTS: frozenset[str] = frozenset(
     docs.google.com drive.google.com sites.google.com
     firebaseapp.com firebasestorage.googleapis.com storage.googleapis.com googleapis.com
     web.app canva.site notion.site workers.dev pages.dev netlify.app vercel.app
+    hf.space streamlit.app onrender.com up.railway.app fly.dev deno.dev codeberg.page
     blob.core.windows.net s3.amazonaws.com amazonaws.com cloudfront.net
     github.com raw.githubusercontent.com gist.github.com gitlab.com bitbucket.org
     github.io gitlab.io dropbox.com readthedocs.io readthedocs.org blogspot.com wordpress.com slideshare.net
@@ -668,6 +670,191 @@ def _extract_raw_fragment(raw_uri: str) -> str:
     return unquote(cleaned[idx + 1 :]) if idx >= 0 else ""
 
 
+_DYNAMIC_GATE_SUFFIX_RE = re.compile(
+    r"\.(?:php[0-9]?|phtml|asp|aspx|ashx|jsp|jspx|cgi|pl|do|action)(?:$|[/?#])",
+    re.IGNORECASE,
+)
+
+_OR_GATE_PHISHING_CUE_RE = re.compile(
+    r"(?<![a-z0-9])(?:login|signin|sign-in|logon|oauth|auth|verify|verification|confirm|recover|recovery|"
+    r"unlock|reset|session|token|wallet|password|passwd|credential|sso|webmail|secure|security|account|"
+    r"invoice|billing|payment|pay|bank|banking|alert|suspend|suspended|urgent|validate|dispute|loader|"
+    r"payload|gate|panel|docusign|onedrive|sharepoint|booking)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+_REPUTABLE_PASSIVE_URI_TLDS: frozenset[str] = frozenset(
+    """
+    com org net edu gov mil int io dev app ai co page space tech ac science press museum
+    vn com.vn edu.vn gov.vn org.vn net.vn id.vn io.vn
+    uk co.uk org.uk ac.uk gov.uk
+    au com.au org.au edu.au gov.au
+    de fr ca nl ch se no dk fi it cz at be ie pt
+    jp co.jp ac.jp go.jp kr co.kr ac.kr
+    es com.es gob.es edu.es pl com.pl edu.pl gov.pl
+    nz co.nz org.nz ac.nz govt.nz sg com.sg edu.sg gov.sg
+    tw com.tw edu.tw gov.tw hk com.hk edu.hk gov.hk
+    in co.in org.in ac.in gov.in br com.br org.br edu.br gov.br
+    mx com.mx gob.mx edu.mx ar com.ar gob.ar edu.ar
+    il co.il ac.il gov.il za co.za ac.za gov.za
+    """.split()
+)
+
+_BENIGN_FUZZY_BRAND_WORDS: frozenset[str] = frozenset(
+    {
+        "apply",
+        "applied",
+        "apples",
+        "applet",
+        "ample",
+        "abode",
+        "adore",
+        "looking",
+        "cooking",
+        "hooking",
+        "booing",
+        "booting",
+        "booming",
+        "bookish",
+        "finance",
+        "finances",
+        "cropbox",
+        "goggle",
+        "boggle",
+        "redex",
+    }
+)
+
+_ALLOWED_ALNUM_SHORT_TOKENS: frozenset[str] = frozenset(
+    {
+        "v1",
+        "v2",
+        "v3",
+        "v4",
+        "v5",
+        "v6",
+        "v7",
+        "v8",
+        "v9",
+        "w3",
+        "3d",
+        "2d",
+        "s3",
+        "ec2",
+        "i18n",
+        "l10n",
+        "k8s",
+        "x86",
+        "x64",
+    }
+)
+
+_DGA_MIXED_TOKEN_RE = re.compile(r"(?:[0-9][a-z]+[0-9]|[a-z][0-9]+[a-z])")
+
+_PROJECT_APP_HOSTING_ROOTS: frozenset[str] = frozenset(
+    {
+        "github.io",
+        "gitlab.io",
+        "readthedocs.io",
+        "readthedocs.org",
+        "huggingface.co",
+        "hf.space",
+        "vercel.app",
+        "netlify.app",
+        "pages.dev",
+        "streamlit.app",
+        "onrender.com",
+        "up.railway.app",
+        "fly.dev",
+        "deno.dev",
+        "codeberg.page",
+    }
+)
+
+
+def _brand_skeleton(token: str) -> str:
+    return (
+        token.lower()
+        .replace("rn", "m")
+        .replace("vv", "w")
+        .replace("0", "o")
+        .replace("1", "i")
+        .replace("l", "i")
+        .replace("5", "s")
+    )
+
+
+_BRAND_SKELETONS: dict[str, str] = {brand: _brand_skeleton(brand) for brand in _OFFICIAL_BRAND_ROOTS}
+
+_TYPOSQUAT_EXTRA_OWNED_DOMAINS: dict[str, frozenset[str]] = {
+    "microsoft": frozenset({"office365.com"}),
+    "office365": frozenset({"office365.com"}),
+    "onedrive": frozenset({"onedrive.com"}),
+    "adobe": frozenset({"adobe.io", "acrobat.com"}),
+    "google": frozenset({"googlesource.com", "googleblog.com", "withgoogle.com", "googlecode.com", "google.dev"}),
+}
+
+_TYPOSQUAT_OWNED_GTLDS: dict[str, str] = {
+    "google": "google",
+    "microsoft": "microsoft",
+    "apple": "apple",
+}
+
+
+def _damerau_levenshtein_le_1(a: str, b: str) -> bool:
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if a == b:
+        return True
+    if la == lb:
+        diffs = [idx for idx in range(la) if a[idx] != b[idx]]
+        if len(diffs) == 1:
+            return True
+        if len(diffs) == 2 and diffs[1] == diffs[0] + 1 and a[diffs[0]] == b[diffs[1]] and a[diffs[1]] == b[diffs[0]]:
+            return True
+        return False
+    short, long_s = (a, b) if la < lb else (b, a)
+    i = j = edits = 0
+    while i < len(short) and j < len(long_s):
+        if short[i] == long_s[j]:
+            i += 1
+            j += 1
+        else:
+            edits += 1
+            if edits > 1:
+                return False
+            j += 1
+    return True
+
+
+def has_brand_typosquat_or_homoglyph(host: str, haystack: str) -> bool:
+    tokens = [tok for tok in re.findall(r"[a-z0-9]{4,32}", haystack.lower()) if tok not in _BENIGN_FUZZY_BRAND_WORDS]
+    if not tokens:
+        return False
+    host_tld = host.rsplit(".", 1)[-1] if "." in host else ""
+    tok_skeletons = [_brand_skeleton(tok) for tok in tokens]
+    for brand, official in _OFFICIAL_BRAND_ROOTS.items():
+        if (
+            _host_matches(host, official)
+            or _host_matches(host, _TYPOSQUAT_EXTRA_OWNED_DOMAINS.get(brand, frozenset()))
+            or (bool(host_tld) and _TYPOSQUAT_OWNED_GTLDS.get(brand) == host_tld)
+        ):
+            continue
+        b_skel = _BRAND_SKELETONS[brand]
+        b_len = len(brand)
+        allow_compound_skel = len(b_skel) >= 6 and brand not in _BRAND_BOUNDARY_IN_HOST
+        for tok, tok_skel in zip(tokens, tok_skeletons):
+            if tok_skel == b_skel or (allow_compound_skel and b_skel in tok_skel):
+                return True
+            if b_len >= 5 and _damerau_levenshtein_le_1(tok, brand):
+                return True
+    return False
+
+
+_has_brand_typosquat_or_homoglyph = has_brand_typosquat_or_homoglyph
+
+
 def is_bare_dual_use_hosted_uri(raw_uri: str) -> bool:
     """Identify dual-use user-content hosting links lacking standalone high-precision phishing lexical cues."""
     if _has_backslash_in_authority(raw_uri):
@@ -700,29 +887,30 @@ def is_bare_dual_use_hosted_uri(raw_uri: str) -> bool:
     if len(sub_labels) > 1 and not s3_regional_ok:
         return False
     frag_unq = _extract_raw_fragment(raw_uri)
-    unq_pq = f"{unquote(path)}?{unquote(query)}" if query else unquote(path)
+    unq_path = unquote(path)
+    unq_pq = f"{unq_path}?{unquote(query)}" if query else unq_path
     unq_pqf = f"{unq_pq}#{frag_unq}" if frag_unq else unq_pq
     lure_scope = f"{subdomain_prefix}/{unq_pqf}"
     spa_frag = f"#{frag_unq}" if ("/" in frag_unq) else ""
     brand_scope = f"{subdomain_prefix}/{spa_frag}" if host == "github.com" else lure_scope
     if (
         _LURE_PATH_TOKEN_RE.search(lure_scope)
+        or _DYNAMIC_GATE_SUFFIX_RE.search(unq_path)
         or _PAYLOAD_OR_EXECUTABLE_SUFFIX.search(unq_pq)
         or (bool(frag_unq) and bool(_PAYLOAD_OR_EXECUTABLE_SUFFIX.search(frag_unq)))
         or _has_unowned_brand_token(host, brand_scope)
+        or _has_brand_typosquat_or_homoglyph(host, brand_scope)
     ):
         return False
     if any(lbl.isdigit() for lbl in sub_labels):
         return False
-    academic_project_root = matched_root in {
-        "github.io",
-        "gitlab.io",
-        "readthedocs.io",
-        "readthedocs.org",
-        "huggingface.co",
-    }
-    max_digits = 4.0 if (academic_project_root and len(sub_labels) == 1) else 3.0
-    max_hyphens = 5.0 if (academic_project_root and len(sub_labels) <= 1) else 3.0
+    project_app_slug_ok = (
+        matched_root in _PROJECT_APP_HOSTING_ROOTS
+        and len(sub_labels) <= 1
+        and (not sub_labels or bool(re.search(r"[a-z]{4,}", sub_labels[0])))
+    )
+    max_digits = 6.0 if project_app_slug_ok else 3.0
+    max_hyphens = 6.0 if project_app_slug_ok else 3.0
     vec = extract_url_lexical_features(raw_uri, tld_legit_probs={}, char_probs={})
     return (
         float(vec[2]) == 0.0
@@ -733,6 +921,74 @@ def is_bare_dual_use_hosted_uri(raw_uri: str) -> bool:
         and float(vec[25]) == 0.0
         and float(vec[28]) <= max_digits
         and float(vec[30]) <= max_hyphens
+    )
+
+
+def is_uncorroborated_clean_passive_uri(raw_uri: str) -> bool:
+    """Identify reputable, non-DGA, zero-phishing-cue passive HTTP(S) links that require corroboration before override."""
+    if _has_backslash_in_authority(raw_uri):
+        return False
+    scheme, _netloc, host, path, query, _body = normalize_uri_for_lexical_features(raw_uri)
+    if scheme not in {"http", "https"} or not host or _is_ip_host(host) or not _has_valid_public_dns_labels(host):
+        return False
+    if (
+        _host_matches(host, _PUBLIC_SHORTENER_DOMAINS)
+        or _host_matches(host, _HOSTING_ABUSE_INDICATOR_ROOTS)
+        or _host_matches(host, _SHARED_USER_CONTENT_ROOTS)
+        or _host_matches(host, _DUAL_USE_BENIGN_HOSTING_ROOTS)
+    ):
+        return False
+    tld_multi = extract_tld(host)
+    tld_single = host.rsplit(".", 1)[-1] if "." in host else ""
+    if tld_single in _HIGH_RISK_TLDS:
+        return False
+    if tld_multi not in _REPUTABLE_PASSIVE_URI_TLDS and tld_single not in _REPUTABLE_PASSIVE_URI_TLDS:
+        return False
+    reg = registrable_domain(host)
+    if not reg or "." not in reg:
+        return False
+    sld = reg.split(".", 1)[0]
+    if not re.search(r"[a-z]{4,}", sld):
+        return False
+    labels = [lbl for lbl in host.split(".") if lbl]
+    if any(lbl.isdigit() for lbl in labels):
+        return False
+    for lbl in labels:
+        for tok in lbl.split("-"):
+            if tok and tok not in _ALLOWED_ALNUM_SHORT_TOKENS and _DGA_MIXED_TOKEN_RE.search(tok):
+                return False
+    frag_unq = _extract_raw_fragment(raw_uri)
+    unq_path = unquote(path)
+    unq_query = unquote(query)
+    unq_pq = f"{unq_path}?{unq_query}" if query else unq_path
+    full_scope = f"{host}/{unq_pq}#{frag_unq}" if frag_unq else f"{host}/{unq_pq}"
+    low_tail = f"{unq_pq}#{frag_unq}".lower()
+    if (
+        "http://" in low_tail
+        or "https://" in low_tail
+        or "//" in unq_path
+        or _DYNAMIC_GATE_SUFFIX_RE.search(unq_path)
+        or _OR_GATE_PHISHING_CUE_RE.search(full_scope)
+        or _PAYLOAD_OR_EXECUTABLE_SUFFIX.search(unq_pq)
+        or (bool(frag_unq) and bool(_PAYLOAD_OR_EXECUTABLE_SUFFIX.search(frag_unq)))
+        or _has_unowned_brand_token(host, full_scope)
+        or _has_brand_typosquat_or_homoglyph(host, full_scope)
+    ):
+        return False
+    vec = extract_url_lexical_features(raw_uri, tld_legit_probs={}, char_probs={})
+    return (
+        float(vec[2]) == 0.0
+        and float(vec[7]) <= 2.0
+        and float(vec[8]) == 0.0
+        and float(vec[15]) <= 3.0
+        and float(vec[21]) <= 128.0
+        and float(vec[22]) == 0.0
+        and float(vec[23]) == 0.0
+        and float(vec[24]) == 0.0
+        and float(vec[25]) == 0.0
+        and float(vec[26]) == 0.0
+        and float(vec[29]) <= 0.20
+        and float(vec[30]) <= 5.0
     )
 
 

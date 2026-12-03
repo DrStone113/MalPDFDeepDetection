@@ -1440,3 +1440,281 @@ def test_v4_2_2_incremental_xref_font_sync_flush_windows_file_and_embedall_pdf(
         + b'"/></svg>',
     ):
         assert _is_valid_passive_companion_payload(bad_svg_xml, ".xml") is False
+
+
+def test_v4_2_3_policy_fusion_hex_escape_and_passive_uri_hardening(
+    engines: tuple[MalPDFScannerEngine, ONNXMalPDFScannerEngine],
+) -> None:
+    from malpdf.cdr.engine import PDFDisarmer
+    from malpdf.scanner.ai_explainer import AIThreatExplainer
+    from malpdf.scanner.uri_head import URILexicalHeadScorer
+    from malpdf.scanner.uri_lexical import is_bare_dual_use_hosted_uri, is_uncorroborated_clean_passive_uri
+
+    explainer = AIThreatExplainer()
+    disarmer = PDFDisarmer()
+    scorer = URILexicalHeadScorer()
+
+    def build_benign_hex_catalog() -> bytes:
+        with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf:
+            p0 = pdf.pages[0].obj
+            annot = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.Annot,
+                    Subtype=pikepdf.Name.Link,
+                    Rect=pikepdf.Array([72, 700, 300, 720]),
+                    A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://example.com/#41A9b2")),
+                )
+            )
+            p0["/Annots"] = pikepdf.Array([annot])
+            pdf.Root["/OpenAction"] = pikepdf.Array([p0, pikepdf.Name.XYZ, None, None, None])
+            pdf.Root["/AA"] = pikepdf.Dictionary()
+            pdf.Root["/AcroForm"] = pikepdf.Dictionary(Fields=pikepdf.Array([]))
+            buf = io.BytesIO()
+            pdf.save(buf, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+            raw = buf.getvalue()
+        raw = raw.replace(b"/OpenAction", b"/#4fpenAction", 1)
+        raw = raw.replace(b"/AA", b"/#41A", 1)
+        raw = raw.replace(b"/AcroForm", b"/#41croForm", 1)
+        return raw
+
+    benign_hex_pdf = build_benign_hex_catalog()
+    for eng in engines:
+        res = eng.scan_bytes(benign_hex_pdf, explain=True)
+        assert res.verdict == "BENIGN"
+        assert res.malware_probability < res.decision_threshold
+        assert "semantic_verdict_enforcement" not in res.forensic_dossier
+        ctx = explainer.build_compact_llm_context(res.to_dict())
+        assert ctx["verdict"] == "BENIGN"
+        assert ctx["policy_fusion_reasons"] == []
+
+    with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf:
+        p0 = pdf.pages[0].obj
+        p0["/AA"] = pikepdf.Dictionary()
+        widget = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Widget,
+                Rect=pikepdf.Array([10, 10, 60, 30]),
+                XXAA=pikepdf.Dictionary(
+                    Fo=pikepdf.Dictionary(
+                        S=pikepdf.Name.URI,
+                        URI=pikepdf.String("https://docs.google.com/forms/d/fixture/viewform"),
+                    )
+                ),
+            )
+        )
+        p0["/Annots"] = pikepdf.Array([widget])
+        pdf.Root.Pages.Kids = pikepdf.Array([p0, p0])
+        pdf.Root.Pages.Count = 2
+        buf = io.BytesIO()
+        pdf.save(buf, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+    dup_kids_attack = buf.getvalue().replace(b"/XXAA", b"/#41A", 1)
+    for eng in engines:
+        mal_dup = eng.scan_bytes(dup_kids_attack, explain=True)
+        assert mal_dup.verdict == "MALICIOUS"
+        assert "hex_escaped_trigger_evasion" in mal_dup.forensic_dossier["semantic_verdict_enforcement"]["reasons"]
+
+    jpeg_with_hash = (
+        b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00"
+        b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00/#33D\x00\xff\xd9"
+    )
+    with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf:
+        blob_st = pdf.make_stream(jpeg_with_hash, Filter=pikepdf.Name.DCTDecode)
+        pdf.Root["/AuxBlob"] = pdf.make_indirect(blob_st)
+        buf = io.BytesIO()
+        pdf.save(buf, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+    orphan_benign = buf.getvalue() + b"\n% trailing\n999 0 obj\n<< /Length 4 >>\nstream\ntest\nendstream\nendobj\n"
+    for eng in engines:
+        ing_ob = eng.ingestion.ingest(orphan_benign)
+        assert "3D" not in ing_ob["evasion_unpack_audit"]["hex_escaped_triggers"]
+
+    smug_dict = b" << /#4fpenAction << /S /#4caunch /F (cmd.exe) >> >> "
+    jbig2_seg62 = (
+        (0).to_bytes(4, "big")
+        + bytes([62, 0, 0])
+        + len(smug_dict).to_bytes(4, "big")
+        + smug_dict
+        + (1).to_bytes(4, "big")
+        + bytes([51, 0, 0])
+        + (0).to_bytes(4, "big")
+    )
+    jpx_siz = (
+        b"\xff\x51\x00\x29\x00\x00"
+        + (1).to_bytes(4, "big") * 2
+        + (0).to_bytes(4, "big") * 2
+        + (1).to_bytes(4, "big") * 2
+        + (0).to_bytes(4, "big") * 2
+        + (1).to_bytes(2, "big")
+        + bytes([0, 1, 1])
+    )
+    codec_smuggle_cases = (
+        (pikepdf.Name.FlateDecode, b"padding" + smug_dict),
+        (pikepdf.Name.Crypt, b"padding" + smug_dict),
+        (pikepdf.Name.DCTDecode, jpeg_with_hash + smug_dict + b"\xff\xd9"),
+        (pikepdf.Name.JBIG2Decode, jbig2_seg62),
+        (pikepdf.Name.JPXDecode, b"\xff\x4f" + jpx_siz + smug_dict + b"\xff\xd9"),
+    )
+    for fake_filter, fake_payload in codec_smuggle_cases:
+        use_filter = pikepdf.Name("/FakeCrypt") if fake_filter == pikepdf.Name.Crypt else fake_filter
+        with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf_fk:
+            fk_st = pdf_fk.make_stream(b"")
+            fk_st.write(fake_payload, filter=use_filter)
+            pdf_fk.Root["/AuxFake"] = pdf_fk.make_indirect(fk_st)
+            bfk = io.BytesIO()
+            pdf_fk.save(
+                bfk,
+                object_stream_mode=pikepdf.ObjectStreamMode.disable,
+                stream_decode_level=pikepdf.StreamDecodeLevel.none,
+            )
+        raw_fk = bfk.getvalue().replace(b"/FakeCrypt", b"/Crypt    ")
+        assert smug_dict in raw_fk
+        fake_filtered = raw_fk + b"\n999 0 obj\n<< /Length 4 >>\nstream\ntest\nendstream\nendobj\n"
+        for eng in engines:
+            mal_fk = eng.scan_bytes(fake_filtered, explain=True)
+            assert mal_fk.verdict == "MALICIOUS"
+
+    unfiltered_smug = (
+        buf.getvalue()
+        + b"\n998 0 obj\n<< /Length 70 >>\nstream\n"
+        + b"99 0 obj << /#4fpenAction << /S /#4caunch /F (cmd.exe) >> >> endobj\n"
+        + b"endstream\nendobj\n"
+    )
+    for eng in engines:
+        mal_unfilt = eng.scan_bytes(unfiltered_smug, explain=True)
+        assert mal_unfilt.verdict == "MALICIOUS"
+        ctx_m = explainer.build_compact_llm_context(mal_unfilt.to_dict())
+        assert "hex_escaped_trigger_evasion" in ctx_m["policy_fusion_reasons"]
+
+    def make_flate_contents_pdf(trailing_bytes: bytes) -> bytes:
+        with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf:
+            c_obj = pdf.pages[0]["/Contents"]
+            s0 = c_obj[0] if isinstance(c_obj, pikepdf.Array) else c_obj
+            raw_c = s0.read_bytes()
+            pdf.pages[0]["/Contents"] = pdf.make_stream(
+                zlib.compress(raw_c) + trailing_bytes, Filter=pikepdf.Name.FlateDecode
+            )
+            b_out = io.BytesIO()
+            pdf.save(b_out)
+            return b_out.getvalue()
+
+    clean_flate_pad = make_flate_contents_pdf(b"\r\n  \x00\n")
+    evil_flate_pad = make_flate_contents_pdf(b"\r\nSMUGGLED_PAYLOAD")
+    for eng in engines:
+        assert eng.scan_bytes(clean_flate_pad, explain=False).verdict == "BENIGN"
+        mal_pad = eng.scan_bytes(evil_flate_pad, explain=True)
+        assert mal_pad.verdict == "MALICIOUS"
+        assert "codec_anomaly" in mal_pad.forensic_dossier["semantic_verdict_enforcement"]["reasons"]
+
+    def _extract_pdf_text(raw_pdf: bytes) -> str:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw_pdf))
+        return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+
+    clean_links = (
+        "https://drstone113-malpdfdetection.hf.space",
+        "https://my-portfolio-2026-demo-web-app.vercel.app",
+        "https://khang-portfolio-2026-demo.netlify.app/projects",
+        "https://backend-api-prod-2026.up.railway.app",
+        "https://docs.my-project.dev/guide",
+        "https://sub1.sub2.my-project-site.org/path",
+        "https://quant-finance.github.io/paper/",
+        "https://pdf-spec.github.io/cropbox/",
+        "https://java-docs.github.io/applet/",
+    )
+    assert is_bare_dual_use_hosted_uri("https://drstone113-malpdfdetection.hf.space") is True
+    assert is_bare_dual_use_hosted_uri("https://my-portfolio-2026-demo-web-app.vercel.app") is True
+    assert is_bare_dual_use_hosted_uri("https://quant-finance.github.io/paper/") is True
+    assert is_bare_dual_use_hosted_uri("https://pdf-spec.github.io/cropbox/") is True
+    assert is_bare_dual_use_hosted_uri("https://java-docs.github.io/applet/") is True
+    assert is_uncorroborated_clean_passive_uri("https://docs.my-project.dev/guide") is True
+    assert is_uncorroborated_clean_passive_uri("https://docs.my-project.dev/finance/overview") is True
+    assert is_uncorroborated_clean_passive_uri("https://sub1.sub2.my-project-site.org/path") is True
+    assert is_bare_dual_use_hosted_uri("https://rnicrosoftcloud.github.io/docs/") is False
+    assert is_bare_dual_use_hosted_uri("https://docs.github.io/paypa1portal/overview") is False
+    assert is_uncorroborated_clean_passive_uri("https://portal.docs.rnicrosoftcloud.org/view") is False
+
+    with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf:
+        orig_pages = len(pdf.pages)
+        pdf.pages[0]["/Annots"] = pikepdf.Array(
+            [
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, 700 - i * 16, 320, 714 - i * 16]),
+                        A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String(u)),
+                    )
+                )
+                for i, u in enumerate(clean_links)
+            ]
+        )
+        b_cv = io.BytesIO()
+        pdf.save(b_cv)
+    cv_pdf = b_cv.getvalue()
+    cv_text_before = _extract_pdf_text(cv_pdf)
+    assert len(cv_text_before) > 0
+    for eng in engines:
+        cv_res = eng.scan_bytes(cv_pdf, explain=True)
+        assert cv_res.verdict == "BENIGN"
+        assert cv_res.malware_probability < cv_res.decision_threshold
+    cleaned_cv, cv_audit = disarmer.sanitize_bytes(cv_pdf, file_name="cv.pdf")
+    assert cv_audit.is_sanitized is True
+    assert len(cleaned_cv) > 0.8 * len(cv_pdf)
+    assert cv_audit.sanitized_pages == cv_audit.original_pages == orig_pages
+    cv_text_after = _extract_pdf_text(cleaned_cv)
+    assert len(cv_text_after) > 0 and cv_text_after == cv_text_before
+    with pikepdf.open(io.BytesIO(cleaned_cv)) as p_clean:
+        kept_uris = [str(ann["/A"]["/URI"]) for ann in p_clean.pages[0]["/Annots"]]
+    assert tuple(kept_uris) == clean_links
+
+    strict_or_gate_links = {
+        "https://client-doc-view-2026.gradio.live/review",
+        "https://id1.app2.paypai-dispute.org/view",
+        "https://n1.n2.malware-loader.biz/fetch",
+    }
+    malicious_or_gate_links = (
+        "https://client-doc-view-2026.gradio.live/review",
+        "https://id1.app2.paypai-dispute.org/view",
+        "https://id1.app2.rnicrosoft-portal.org/view",
+        "https://portal.docs.rnicrosoftcloud.org/view",
+        "https://id1.app2.docusing-portal.org/view",
+        "https://n1.n2.malware-loader.biz/fetch",
+    )
+    assert is_bare_dual_use_hosted_uri("https://client-doc-view-2026.gradio.live/review") is False
+    for bad_u in malicious_or_gate_links:
+        assert is_uncorroborated_clean_passive_uri(bad_u) is False
+        scored_bad = scorer.score_pdf_uris([{"raw_uri": bad_u, "source": "annot_uri"}])
+        if bad_u in strict_or_gate_links:
+            assert scored_bad["tier"] == "or_gate"
+        else:
+            assert scored_bad["tier"] == "or_gate" or is_suspicious_uri(bad_u)[0] is True
+        with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf_m:
+            pdf_m.pages[0]["/Annots"] = pikepdf.Array(
+                [
+                    pdf_m.make_indirect(
+                        pikepdf.Dictionary(
+                            Type=pikepdf.Name.Annot,
+                            Subtype=pikepdf.Name.Link,
+                            Rect=pikepdf.Array([72, 700, 300, 720]),
+                            A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String(bad_u)),
+                        )
+                    )
+                ]
+            )
+            bm = io.BytesIO()
+            pdf_m.save(bm)
+        bad_pdf = bm.getvalue()
+        bad_text_before = _extract_pdf_text(bad_pdf)
+        assert len(bad_text_before) > 0
+        for eng in engines:
+            assert eng.scan_bytes(bad_pdf, explain=False).verdict == "MALICIOUS"
+        disarmed_bad, bad_audit = disarmer.sanitize_bytes(bad_pdf, file_name="bad_link.pdf")
+        assert bad_audit.is_sanitized is True
+        assert len(disarmed_bad) > 0.8 * len(bad_pdf)
+        assert bad_audit.sanitized_pages == bad_audit.original_pages
+        bad_text_after = _extract_pdf_text(disarmed_bad)
+        assert len(bad_text_after) > 0 and bad_text_after == bad_text_before
+        with pikepdf.open(io.BytesIO(disarmed_bad)) as p_dis:
+            rem_annots = list(p_dis.pages[0].get("/Annots") or [])
+            assert all("/URI" not in (ann.get("/A") or {}) for ann in rem_annots)
