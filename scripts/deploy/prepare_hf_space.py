@@ -62,6 +62,14 @@ def ensure_onnx_models_exported() -> None:
         if (
             meta.get("filename") != bin_onnx.name
             or meta.get("sha256") != _sha256(bin_onnx)
+            or (
+                want_v4
+                and (
+                    meta.get("contract_sha256") != _sha256_lf(REPO_ROOT / "configs" / "transgraph_v4_contract.json")
+                    or meta.get("conformal_sha256")
+                    != _sha256_lf(REPO_ROOT / "configs" / "conformal_calibration_v4.json")
+                )
+            )
             or ml_meta.get("filename") != ml_onnx.name
             or ml_meta.get("sha256") != _sha256(ml_onnx)
             or (
@@ -157,6 +165,7 @@ def verify_bundle_manifest_integrity(target_dir: Path) -> None:
             "sc.taxonomy = ONNXThreatTaxonomyClassifier(contract_path=b/'configs'/'multilabel_threat_v4_contract.json', "
             "onnx_path=b/'models'/'multilabel_threat_net_v4.onnx', manifest_path=b/'configs'/'onnx_manifest.json', uri_head=sc.uri_head); "
             "assert sc.weights_loaded and sc.taxonomy.ml_weights_loaded and sc.taxonomy.is_v4 and sc.uri_head.model_loaded and sc.uri_head.backend == 'onnx'; "
+            f"assert sc.model_version == {str(binary_meta.get('model_version') or 'PDF-TransGraph v4')!r}; "
             "from malpdf.cdr.engine import _get_uri_lexical_scorer; cdr_uri = _get_uri_lexical_scorer(); "
             "assert cdr_uri is not None and cdr_uri.model_loaded and cdr_uri.backend == 'onnx'; "
             "assert sum(1 for h in sc.taxonomy.label_defs if h.get('model_flag_enabled', True)) == 8; "

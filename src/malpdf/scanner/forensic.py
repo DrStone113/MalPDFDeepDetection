@@ -378,16 +378,38 @@ def evaluate_javascript_semantics(
     }
 
 
+def _has_hex_escaped_triggers(evasion_audit: dict[str, Any], *, password_locked: bool = False) -> bool:
+    if "hex_escaped_triggers" in evasion_audit:
+        if evasion_audit.get("hex_escaped_triggers"):
+            return True
+        if not password_locked and evasion_audit.get("hex_escaped_syntax_evasion"):
+            return True
+        return False
+    return bool(evasion_audit.get("hex_escaped_names_decoded") and evasion_audit.get("recovered_hidden_triggers"))
+
+
+def _has_hex_escape_inspection_gap(evasion_audit: dict[str, Any]) -> bool:
+    if (
+        evasion_audit.get("hex_escaped_inspection_complete", True) is not True
+        or evasion_audit.get("objstm_unpack_complete", True) is not True
+    ):
+        return True
+    if "hex_escaped_triggers" in evasion_audit:
+        return bool(evasion_audit.get("hex_escaped_triggers"))
+    return bool(evasion_audit.get("hex_escaped_names_decoded"))
+
+
 def invalidate_incomplete_javascript_verification(ingest_data: dict[str, Any]) -> None:
     js = ingest_data["js_semantics"]
     non_js = set(ingest_data.get("non_js_triggers", ()))
     raw_tokens = ingest_data.get("raw_tokens", {})
     stream_interior = (ingest_data.get("structural_audit") or {}).get("stream_interior_tokens") or {}
     xfa = ingest_data.get("xfa_analysis", {})
+    evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
     gaps = non_js.intersection(
         {"javascript_body_unavailable", "action_inspection_limit", "supplemental_inspection_incomplete"}
     )
-    if ingest_data.get("evasion_unpack_audit", {}).get("hex_escaped_names_decoded", 0) > 0:
+    if _has_hex_escape_inspection_gap(evasion_audit):
         gaps.add("hex_escaped_pdf_names")
     if xfa.get("present") or xfa.get("anomalies"):
         gaps.add("xfa_javascript_unverified")
@@ -408,7 +430,17 @@ EMBEDDED_URI_PATTERN = re.compile(
     r"\b(?:https?://|(?:" + "|".join(sorted(_DANGEROUS_URI_SCHEMES)) + r"):)[^\s\"'<>]*", re.IGNORECASE
 )
 _URI_PAYLOAD = re.compile(
-    r"\.(?:exe|scr|bat|cmd|ps1|vbs|hta|msi|dll|iso|lnk|zip|rar|7z|js|jse|wsf|docm|xlsm|apk|dmg|pkg)(?![a-z0-9])",
+    r"\.(?:exe|scr|bat|cmd|ps1|vbs|vbe|hta|msi|dll|iso|img|lnk|zip|rar|7z|js|jse|wsf|docm|xlsm|pptm|apk|dmg|pkg|jar)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_URI_HARD_PAYLOAD = re.compile(
+    r"\.(?:exe|scr|bat|cmd|ps1|vbs|vbe|hta|msi|dll|iso|img|lnk|rar|7z|jse|wsf|docm|xlsm|pptm|apk|dmg|pkg|jar)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_URI_ZIP_PAYLOAD = re.compile(r"\.zip(?![a-z0-9])", re.IGNORECASE)
+_URI_JS_PAYLOAD = re.compile(r"\.js(?![a-z0-9])", re.IGNORECASE)
+_GITHUB_BLOB_JS_PATH_RE = re.compile(
+    r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/(?!.*\.\.)[A-Za-z0-9_./%-]+\.js\Z",
     re.IGNORECASE,
 )
 _URI_CREDENTIAL = re.compile(
@@ -426,6 +458,27 @@ _KNOWN_AUTH_HOSTS = {
     "arxiv.org",
     "example.org",
 }
+_CREDENTIAL_EXEMPT_HOSTS = frozenset(_KNOWN_AUTH_HOSTS) | frozenset(
+    {"login.gov", "iana.org", "ietf.org", "rfc-editor.org", "w3.org", "nist.gov"}
+)
+_STANDARDS_ZIP_HOSTS = frozenset(
+    {
+        "ietf.org",
+        "rfc-editor.org",
+        "iana.org",
+        "itu.int",
+        "3gpp.org",
+        "etsi.org",
+        "iso.org",
+        "w3.org",
+        "unicode.org",
+        "oasis-open.org",
+        "ecma-international.org",
+        "ieee.org",
+        "nist.gov",
+        "nasa.gov",
+    }
+)
 _OFFICIAL_URI_DOMAINS = frozenset(
     """
     microsoft.com live.com microsoftonline.com office.com sharepoint.com onedrive.com docusign.com
@@ -438,19 +491,117 @@ _OFFICIAL_URI_DOMAINS = frozenset(
     iso.org w3.org ietf.org python.org wikipedia.org wikimedia.org linkedin.com viblo.asia
 """.split()
 )
+_BRAND_OWNED_DOMAINS: dict[str, frozenset[str]] = {
+    "microsoft": frozenset(
+        {
+            "microsoft.com",
+            "microsoftonline.com",
+            "live.com",
+            "office.com",
+            "office365.com",
+            "azure.com",
+            "windows.net",
+            "visualstudio.com",
+            "aka.ms",
+            "msn.com",
+            "bing.com",
+        }
+    ),
+    "office365": frozenset({"office365.com", "office.com", "microsoft.com", "microsoftonline.com"}),
+    "onedrive": frozenset({"onedrive.com", "onedrive.live.com", "live.com", "sharepoint.com"}),
+    "sharepoint": frozenset({"sharepoint.com", "microsoft.com"}),
+    "docusign": frozenset({"docusign.com", "docusign.net"}),
+    "paypal": frozenset({"paypal.com", "paypalobjects.com"}),
+    "appleid": frozenset({"apple.com", "icloud.com", "cdn-apple.com"}),
+    "adobe": frozenset({"adobe.com", "adobe.io", "acrobat.com"}),
+    "dropbox": frozenset({"dropbox.com"}),
+    "google": frozenset(
+        {
+            "google.com",
+            "googleapis.com",
+            "googleusercontent.com",
+            "googlesource.com",
+            "googleblog.com",
+            "withgoogle.com",
+            "googlecode.com",
+            "google.dev",
+            "googlevideo.com",
+            "google.co.uk",
+            "google.de",
+            "google.fr",
+            "google.co.jp",
+            "google.ca",
+            "google.com.au",
+            "goo.gl",
+        }
+    ),
+}
+_BRAND_OWNED_TLDS: dict[str, str] = {
+    "google": "google",
+    "microsoft": "microsoft",
+    "appleid": "apple",
+}
+_SENSITIVE_LOCAL_FILE_SEGMENTS = frozenset(
+    {
+        "etc",
+        "proc",
+        "dev",
+        "sys",
+        "bin",
+        "sbin",
+        "lib",
+        "lib64",
+        "libexec",
+        "root",
+        "system",
+        "applications",
+        "library",
+        "windows",
+        "system32",
+        "syswow64",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "appdata",
+        "ssh",
+        "aws",
+        "gnupg",
+        "kube",
+        "credentials",
+        "secrets",
+        "passwd",
+        "shadow",
+        "sudoers",
+        "sam",
+        "ntds",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "bash",
+        "sh",
+        "zsh",
+        "mshta",
+        "wscript",
+        "cscript",
+        "rundll32",
+        "regsvr32",
+    }
+)
 _HIGH_RISK_URI_TLDS = frozenset("zip mov top xyz click tk ml gq cf".split())
 _LEXICAL_LURE_PATH = re.compile(
     r"(?<![a-z0-9])(?:portal|secure|auth|verify|confirm|recover|unlock|session|token|wallet|invoice-view)(?![a-z0-9])",
     re.IGNORECASE,
 )
 _PHISHING_SHORTENERS = frozenset(
-    "bit.ly tinyurl.com t.co cutt.ly is.gd rebrand.ly ngrok-free.app trycloudflare.com".split()
+    "bit.ly tinyurl.com t.co cutt.ly is.gd rebrand.ly tiny.cc wp.me ngrok-free.app trycloudflare.com".split()
 )
 _USER_CONTENT_OR_REDIRECT_HOSTS = frozenset(
     """
-    forms.gle forms.office.com 1drv.ms lnkd.in rb.gy ow.ly shorturl.at canva.site notion.site web.app
-    firebaseapp.com workers.dev pages.dev netlify.app vercel.app blob.core.windows.net s3.amazonaws.com
-    firebasestorage.googleapis.com storage.googleapis.com github.io
+    forms.gle forms.office.com 1drv.ms lnkd.in rb.gy ow.ly shorturl.at tiny.cc wp.me canva.site notion.site web.app
+    firebaseapp.com workers.dev pages.dev netlify.app vercel.app
+    blob.core.windows.net core.windows.net azurewebsites.net cloudapp.azure.com
+    s3.amazonaws.com firebasestorage.googleapis.com storage.googleapis.com
+    googleusercontent.com appspot.com github.io
 """.split()
 )
 _USER_CONTENT_URL_PREFIXES = (
@@ -458,6 +609,8 @@ _USER_CONTENT_URL_PREFIXES = (
     ("sites.google.com", "/view/"),
     ("drive.google.com", "/uc"),
     ("onedrive.live.com", "/redir"),
+    ("researchgate.net", "/deref/"),
+    ("www.researchgate.net", "/deref/"),
 )
 _PHISHING_BRANDS = frozenset(
     "microsoft office365 onedrive sharepoint docusign paypal appleid adobe dropbox google".split()
@@ -517,7 +670,10 @@ def _is_untrusted_host(host: str) -> bool:
 
 def _is_user_content_path(host: str, path: str) -> bool:
     path = unquote(path).lower()
-    return any(host == domain and path.startswith(prefix) for domain, prefix in _USER_CONTENT_URL_PREFIXES)
+    return any(
+        (host == domain or host.endswith(f".{domain}")) and path.startswith(prefix)
+        for domain, prefix in _USER_CONTENT_URL_PREFIXES
+    )
 
 
 def is_risky_remote_target(target: str) -> bool:
@@ -527,7 +683,17 @@ def is_risky_remote_target(target: str) -> bool:
     )
 
 
+def _has_http_authority_backslash(uri: str) -> bool:
+    m = re.match(r"^https?://([^/?#]*)", uri.strip(), re.IGNORECASE | re.DOTALL)
+    if m is None:
+        return False
+    auth = m.group(1)
+    return "\\" in auth or "%5c" in auth.lower()
+
+
 def is_untrusted_http_uri(uri: str) -> bool:
+    if _has_http_authority_backslash(uri):
+        return True
     try:
         parts = urlsplit(uri.strip())
         host = unquote(parts.hostname or "").lower().rstrip(".")
@@ -536,47 +702,388 @@ def is_untrusted_http_uri(uri: str) -> bool:
     return parts.scheme in {"http", "https"} and (_is_untrusted_host(host) or _is_user_content_path(host, parts.path))
 
 
-def is_suspicious_uri(uri: str, *, lure_phrases: set[str] | frozenset[str] = frozenset()) -> tuple[bool, list[str]]:
+def is_file_scheme_uri(uri: str) -> bool:
+    if not isinstance(uri, str):
+        return False
     normalized = uri.strip().replace("\t", "").replace("\r", "").replace("\n", "")
-    scheme, separator, _ = normalized.partition(":")
-    if separator and scheme.lower() in _DANGEROUS_URI_SCHEMES:
-        return True, ["dangerous_scheme"]
+    scheme, sep, _ = normalized.partition(":")
+    if sep and scheme.strip().lower() == "file":
+        return True
+    compact = "".join(ch for ch in uri if ord(ch) > 32 and ord(ch) != 127)
+    c_scheme, c_sep, _ = compact.partition(":")
+    return bool(c_sep and c_scheme.lower() == "file")
+
+
+_BENIGN_LOCAL_FILE_EXTENSIONS = frozenset(
+    {
+        "txt",
+        "pdf",
+        "xml",
+        "json",
+        "csv",
+        "tsv",
+        "md",
+        "rst",
+        "tex",
+        "bib",
+        "rfc",
+        "errata",
+        "doc",
+        "docx",
+        "ppt",
+        "pptx",
+        "xls",
+        "xlsx",
+        "odt",
+        "ods",
+        "odp",
+        "eps",
+        "ps",
+        "rnc",
+        "rng",
+        "xsd",
+        "dtd",
+        "yang",
+        "abnf",
+        "asn1",
+        "c",
+        "h",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+    }
+)
+
+
+_DOC_OR_LOOPBACK_IP_NETS = (
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("2001:db8::/32"),
+)
+_AUTHORITATIVE_INSTITUTION_SUFFIXES = (
+    ".gov",
+    ".mil",
+    ".edu",
+    ".int",
+    ".gov.uk",
+    ".ac.uk",
+    ".gov.au",
+    ".edu.au",
+    ".gov.vn",
+    ".edu.vn",
+)
+
+
+def _is_nonroutable_doc_or_loopback_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_loopback:
+        return True
+    return any(addr in net for net in _DOC_OR_LOOPBACK_IP_NETS if addr.version == net.version)
+
+
+_BENIGN_LOCAL_DOMAIN_LEAF_RE = re.compile(
+    r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)+$"
+)
+_BENIGN_LOCAL_DOMAIN_TLDS = frozenset(
+    {
+        "org",
+        "net",
+        "edu",
+        "gov",
+        "mil",
+        "int",
+        "de",
+        "nl",
+        "uk",
+        "fr",
+        "eu",
+        "ch",
+        "se",
+        "no",
+        "dk",
+        "fi",
+        "au",
+        "ca",
+        "jp",
+        "io",
+    }
+)
+_EXTENSIONLESS_DISALLOWED_LOCAL_SEGMENTS = frozenset(
+    {
+        "tmp",
+        "var",
+        "private",
+        "opt",
+        "usr",
+        "home",
+        "users",
+        "downloads",
+        "desktop",
+        "public",
+        "volumes",
+        "mnt",
+        "media",
+        "run",
+    }
+)
+
+
+def _is_benign_local_file_uri(raw_uri: str, *, has_lures: bool = False) -> bool:
+    trimmed = raw_uri.strip()
+    if not trimmed or any(ord(ch) < 32 or ord(ch) == 127 for ch in trimmed) or "\\" in trimmed:
+        return False
+    if not trimmed.lower().startswith("file:") or trimmed[5:].startswith("////"):
+        return False
     try:
-        parts = urlsplit(normalized)
+        parts = urlsplit(trimmed)
+    except ValueError:
+        return False
+    if (
+        parts.scheme.lower() != "file"
+        or parts.netloc.lower() not in {"", "localhost"}
+        or parts.query != ""
+        or not parts.path.startswith("/")
+        or parts.path.startswith("//")
+    ):
+        return False
+    if parts.fragment:
+        frag_u1 = unquote(parts.fragment)
+        frag_u2 = unquote(frag_u1)
+        if (
+            frag_u1 != frag_u2
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in frag_u1)
+            or "\\" in frag_u1
+            or ":" in frag_u1
+            or ".." in frag_u1
+        ):
+            return False
+    u1 = unquote(parts.path)
+    u2 = unquote(u1)
+    if u1 != u2 or any(ord(ch) < 32 or ord(ch) == 127 for ch in u1) or "\\" in u1 or "|" in u1 or "//" in u1:
+        return False
+    raw_segs = [seg for seg in u1.lower().split("/") if seg]
+    if not raw_segs:
+        return False
+    is_win_drive = (
+        len(raw_segs[0]) == 2 and raw_segs[0][0].isascii() and raw_segs[0][0].isalpha() and raw_segs[0][1] == ":"
+    )
+    if is_win_drive:
+        segs = raw_segs[1:]
+        if not segs or any(":" in seg for seg in segs):
+            return False
+    else:
+        if ":" in u1:
+            return False
+        segs = raw_segs
+    if any(seg.startswith(".") for seg in segs) or any(seg in _SENSITIVE_LOCAL_FILE_SEGMENTS for seg in segs):
+        return False
+    if _URI_PAYLOAD.search(u1) or _LEXICAL_LURE_PATH.search(u1):
+        return False
+    leaf = segs[-1]
+    if "." not in leaf:
+        return (
+            (not has_lures) and len(segs) >= 2 and not bool(_EXTENSIONLESS_DISALLOWED_LOCAL_SEGMENTS.intersection(segs))
+        )
+    ext = leaf.rsplit(".", 1)[-1]
+    if ext in _BENIGN_LOCAL_FILE_EXTENSIONS:
+        return True
+    leaf_trimmed = leaf.rstrip(".")
+    if (
+        "." in leaf_trimmed
+        and not has_lures
+        and len(segs) >= 2
+        and _BENIGN_LOCAL_DOMAIN_LEAF_RE.fullmatch(leaf_trimmed)
+    ):
+        ext_t = leaf_trimmed.rsplit(".", 1)[-1]
+        if ext_t in _BENIGN_LOCAL_DOMAIN_TLDS:
+            return True
+        if (
+            ext_t == "com"
+            and not is_win_drive
+            and not bool({"downloads", "desktop", "public", "appdata", "temp", "inetcache", "users"}.intersection(segs))
+            and ("tmp" not in segs or leaf_trimmed in {"example.com", "www.example.com"})
+            and (
+                leaf_trimmed == "example.com"
+                or (
+                    leaf_trimmed.startswith("www.")
+                    and leaf_trimmed.count(".") == 2
+                    and not any(b in leaf_trimmed for b in _PHISHING_BRANDS)
+                )
+            )
+        ):
+            return True
+    return False
+
+
+def is_suspicious_uri(
+    uri: str,
+    *,
+    lure_phrases: set[str] | frozenset[str] = frozenset(),
+    prose_only_verified: bool = False,
+    _depth: int = 0,
+) -> tuple[bool, list[str]]:
+    if is_file_scheme_uri(uri):
+        if _is_benign_local_file_uri(uri, has_lures=bool(lure_phrases)):
+            return False, []
+        return True, ["dangerous_scheme"]
+    normalized = uri.strip().replace("\t", "").replace("\r", "").replace("\n", "")
+    compact = "".join(ch for ch in normalized if ord(ch) > 32 and ord(ch) != 127)
+    for cand in (normalized, compact):
+        scheme, separator, _ = cand.partition(":")
+        if separator and scheme.lower() in _DANGEROUS_URI_SCHEMES:
+            return True, ["dangerous_scheme"]
+    bs_spoof = _has_http_authority_backslash(normalized)
+    sanitized_norm = normalized
+    if bs_spoof:
+        m_bs = re.match(r"^(https?://)([^/?#]*)(.*)\Z", normalized, re.IGNORECASE | re.DOTALL)
+        if m_bs is not None:
+            auth_unq = re.sub(r"%5c", "\\\\", m_bs.group(2), flags=re.IGNORECASE)
+            head_auth, _, tail_auth = auth_unq.partition("\\")
+            sanitized_norm = f"{m_bs.group(1)}{head_auth}/{tail_auth}{m_bs.group(3)}"
+    try:
+        parts = urlsplit(sanitized_norm)
         host = unquote(parts.hostname or "").lower().rstrip(".")
     except ValueError:
-        return False, []
+        return (True, ["backslash_authority_spoofing"]) if bs_spoof else (False, [])
     reasons = []
+    if bs_spoof:
+        reasons.append("backslash_authority_spoofing")
+    at_spoof = parts.scheme in ("http", "https") and ("@" in unquote(parts.netloc) or bs_spoof)
     if parts.scheme in ("http", "https") and "@" in unquote(parts.netloc):
         reasons.append("credential_at_spoofing")
     try:
-        ipaddress.ip_address(host)
+        parsed_ip = ipaddress.ip_address(host)
     except ValueError:
         if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
             reasons.append("raw_ip_host")
     else:
-        reasons.append("raw_ip_host")
+        if bs_spoof or bool(lure_phrases) or not _is_nonroutable_doc_or_loopback_ip(parsed_ip):
+            reasons.append("raw_ip_host")
     if any(label.startswith("xn--") for label in host.split(".")):
         reasons.append("punycode_homograph")
-    if _URI_PAYLOAD.search(unquote(parts.path + "?" + parts.query)):
-        reasons.append("executable_payload_link")
-    if host and host not in _KNOWN_AUTH_HOSTS and _URI_CREDENTIAL.search(host + "/" + unquote(parts.path).lower()):
-        reasons.append("credential_phishing_endpoint")
-    shared_host = next(
-        (domain for domain in _USER_CONTENT_OR_REDIRECT_HOSTS if host == domain or host.endswith(f".{domain}")), ""
+    shared_host = max(
+        (domain for domain in _USER_CONTENT_OR_REDIRECT_HOSTS if host == domain or host.endswith(f".{domain}")),
+        key=lambda d: (len(d), d),
+        default="",
     )
     content_path = _is_user_content_path(host, parts.path)
-    untrusted = shared_host or content_path or _is_untrusted_host(host)
-    brand_host = host.removesuffix(shared_host).rstrip(".") if shared_host else "" if content_path else host
-    if untrusted and any(brand in brand_host for brand in _PHISHING_BRANDS):
-        reasons.append("brand_impersonation_host")
+    untrusted = bs_spoof or shared_host or content_path or _is_untrusted_host(host)
     tld = host.rsplit(".", 1)[-1] if "." in host else ""
+    is_auth_institution = bool(not bs_spoof and host and host.endswith(_AUTHORITATIVE_INSTITUTION_SUFFIXES))
+    unq_path = unquote(parts.path)
+    unq_pq = unquote(parts.path + ("?" + parts.query if parts.query else ""))
+
+    has_hard_payload = bool(_URI_HARD_PAYLOAD.search(unq_pq))
+    has_zip_payload = bool(_URI_ZIP_PAYLOAD.search(unq_pq))
+    has_js_payload = bool(_URI_JS_PAYLOAD.search(unq_pq))
+    zip_exempt = bool(
+        has_zip_payload
+        and not has_hard_payload
+        and not has_js_payload
+        and parts.scheme in {"http", "https"}
+        and not at_spoof
+        and not shared_host
+        and not content_path
+        and parts.query == ""
+        and unq_path.lower().endswith(".zip")
+        and (_host_matches(host, _STANDARDS_ZIP_HOSTS) or is_auth_institution)
+    )
+    js_exempt = bool(
+        has_js_payload
+        and not has_hard_payload
+        and not has_zip_payload
+        and parts.scheme in {"http", "https"}
+        and not at_spoof
+        and parts.query == ""
+        and unq_path.lower().endswith(".js")
+        and (
+            (host == "github.com" and bool(_GITHUB_BLOB_JS_PATH_RE.fullmatch(unq_path)))
+            or (prose_only_verified and (host == "example" or host.endswith(".example")))
+        )
+    )
+    if has_hard_payload or (has_zip_payload and not zip_exempt) or (has_js_payload and not js_exempt):
+        reasons.append("executable_payload_link")
+
+    cred_exempt = bool(
+        not at_spoof
+        and not shared_host
+        and not content_path
+        and (_host_matches(host, _CREDENTIAL_EXEMPT_HOSTS) or is_auth_institution)
+    )
+    if host and not cred_exempt and _URI_CREDENTIAL.search(host + "/" + unq_path.lower()):
+        reasons.append("credential_phishing_endpoint")
+
+    brand_host = host.removesuffix(shared_host).rstrip(".") if shared_host else "" if content_path else host
+    matched_brands = [brand for brand in _PHISHING_BRANDS if brand in brand_host]
+
+    def _is_owned_brand(brand_name: str) -> bool:
+        if shared_host or content_path or at_spoof:
+            return False
+        owned_domains = _BRAND_OWNED_DOMAINS.get(brand_name, frozenset())
+        owned_tld = _BRAND_OWNED_TLDS.get(brand_name, "")
+        return _host_matches(host, owned_domains) or bool(owned_tld and tld == owned_tld)
+
+    if (
+        matched_brands
+        and any(not _is_owned_brand(b) for b in matched_brands)
+        and (untrusted or len(matched_brands) > 1)
+    ):
+        reasons.append("brand_impersonation_host")
+
+    if (host == "researchgate.net" or host.endswith(".researchgate.net")) and unq_path.lower().startswith("/deref/"):
+        deref_target = unquote(unq_path[7:]).strip()
+        if _depth >= 2:
+            if "credential_phishing_endpoint" not in reasons:
+                reasons.append("credential_phishing_endpoint")
+        elif deref_target:
+            d_susp, d_reasons = is_suspicious_uri(deref_target, lure_phrases=lure_phrases, _depth=_depth + 1)
+            if d_susp:
+                for dr in d_reasons:
+                    if dr not in reasons:
+                        reasons.append(dr)
+
+    frag_unq = unquote(parts.fragment) if parts.fragment else ""
+    is_shortener_host = _host_matches(host, _PHISHING_SHORTENERS)
+    if frag_unq and parts.scheme in {"http", "https"} and (untrusted or is_shortener_host):
+        frag_low = frag_unq.lower()
+        frag_unowned_brand = any(b in frag_low and not _is_owned_brand(b) for b in _PHISHING_BRANDS)
+        frag_lure_hit = bool(_LEXICAL_LURE_PATH.search(frag_low))
+        frag_payload = (
+            bool(_URI_HARD_PAYLOAD.search(frag_unq))
+            or bool(_URI_ZIP_PAYLOAD.search(frag_unq))
+            or ("/" in frag_unq and bool(_URI_JS_PAYLOAD.search(frag_unq)))
+        )
+        if frag_payload and "executable_payload_link" not in reasons:
+            reasons.append("executable_payload_link")
+        frag_cred = (
+            bool(not cred_exempt and _URI_CREDENTIAL.search(frag_low))
+            or ("/" in frag_unq and frag_lure_hit)
+            or (frag_lure_hit and (is_shortener_host or frag_unowned_brand))
+        )
+        if frag_cred and "credential_phishing_endpoint" not in reasons:
+            reasons.append("credential_phishing_endpoint")
+        if (
+            frag_unowned_brand
+            and ("/" in frag_unq or frag_lure_hit or bool(_URI_CREDENTIAL.search(frag_low)))
+            and "brand_impersonation_host" not in reasons
+        ):
+            reasons.append("brand_impersonation_host")
+
+    lure_path_hit = bool(_LEXICAL_LURE_PATH.search(host + "/" + unq_path.lower()))
+    host_digits = sum(1 for ch in host if ch.isdigit())
     if (
         untrusted
         and parts.scheme in {"http", "https"}
         and (
-            (tld in _HIGH_RISK_URI_TLDS and _LEXICAL_LURE_PATH.search(host + "/" + unquote(parts.path).lower()))
-            or host.count("-") >= 4
+            (tld in _HIGH_RISK_URI_TLDS and lure_path_hit)
+            or (
+                host.count("-") >= 4
+                and (lure_path_hit or tld in _HIGH_RISK_URI_TLDS or host_digits >= 4 or bool(lure_phrases))
+            )
         )
     ):
         reasons.append("lexical_phishing_host")
@@ -605,7 +1112,11 @@ def binary_score_source(ingest_data: dict[str, Any], raw_prob: float, final_prob
         return "neural_calibrated"
     if enforcement := ingest_data.get("semantic_verdict_enforcement"):
         return enforcement["score_source"]
-    for source in ("anti_padding_subgraph_reconciliation", "ast_semantic_calibration", "navigation_semantic_calibration"):
+    for source in (
+        "anti_padding_subgraph_reconciliation",
+        "ast_semantic_calibration",
+        "navigation_semantic_calibration",
+    ):
         if ingest_data.get(source, {}).get("applied"):
             return source
     return "adjusted"
@@ -623,6 +1134,13 @@ def _reconcile_semantic_verdict(
     phishing = ingest_data["phishing_analysis"]["has_phishing_threat"]
     codec = bool(ingest_data["codec_anomalies"])
     non_js = set(ingest_data["non_js_triggers"])
+    structural_audit = ingest_data.get("structural_audit") or {}
+    passive_rel_gotor = (
+        structural_audit.get("verified_passive_rel_pdf_gotor") is True and "gotor_unc_ntlm_risk" not in non_js
+    )
+    passive_embedded_files = (
+        structural_audit.get("verified_passive_embedded_files") is True and "/FileAttachment" not in non_js
+    )
     threat_non_js = non_js - _NON_THREAT_AUDIT_MARKERS
     hardening_reasons = non_js.intersection(
         {
@@ -636,6 +1154,8 @@ def _reconcile_semantic_verdict(
             "xfa_formcalc_network_call",
         }
     )
+    if passive_rel_gotor:
+        hardening_reasons.discard("/GoToR")
     if ingest_data.get("polyglot_analysis", {}).get("has_polyglot_payload"):
         hardening_reasons.add("polyglot_payload")
     if ingest_data.get("differential_analysis", {}).get("has_differential_evasion"):
@@ -647,8 +1167,9 @@ def _reconcile_semantic_verdict(
     records = ingest_data["raw_records"]
     if any(record.get("action_type") == "/Launch" for record in records):
         hardening_reasons.add("/Launch")
+    password_locked = bool(ingest_data.get("encryption_analysis", {}).get("password_locked"))
     evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
-    if evasion_audit.get("hex_escaped_names_decoded") and evasion_audit.get("recovered_hidden_triggers"):
+    if _has_hex_escaped_triggers(evasion_audit, password_locked=password_locked):
         hardening_reasons.add("hex_escaped_trigger_evasion")
     js = ingest_data["js_semantics"]
     raw_tokens = ingest_data["raw_tokens"]
@@ -658,6 +1179,27 @@ def _reconcile_semantic_verdict(
         or any(raw_tokens.get(key) for key in ("Launch", "EmbeddedFile", "XFA", "RichMedia"))
         or any(
             record["kind"] == "filespec"
+            or record["evidence_id"] == "script:acroform_xfa"
+            or record["action_type"] in {"/Launch", "/SubmitForm", "/ImportData", "/GoToE"}
+            or record["stream_decode_failed"]
+            or record["decompression_ratio_exceeded"]
+            for record in records
+        )
+    )
+    corr_non_js = set(threat_non_js)
+    if passive_embedded_files:
+        corr_non_js.discard("/EmbeddedFiles")
+    if passive_rel_gotor:
+        corr_non_js.discard("/GoToR")
+    corr_raw_keys = (
+        ("Launch", "XFA", "RichMedia") if passive_embedded_files else ("Launch", "EmbeddedFile", "XFA", "RichMedia")
+    )
+    stream_interior = structural_audit.get("stream_interior_tokens") or {}
+    corroborated_non_js_threat = bool(
+        corr_non_js
+        or any(raw_tokens.get(key, 0) > stream_interior.get(key, 0) for key in corr_raw_keys)
+        or any(
+            (record["kind"] == "filespec" and not passive_embedded_files)
             or record["evidence_id"] == "script:acroform_xfa"
             or record["action_type"] in {"/Launch", "/SubmitForm", "/ImportData", "/GoToE"}
             or record["stream_decode_failed"]
@@ -677,7 +1219,7 @@ def _reconcile_semantic_verdict(
                 probability >= 0.25
                 or bool(hardening_reasons)
                 or bool(static_reasons)
-                or has_non_js_threat
+                or corroborated_non_js_threat
                 or bool(js.get("has_scripts") and not js.get("is_verified_benign_js"))
                 or bool(ingest_data.get("qr_analysis", {}).get("suspicious_uris"))
                 or uri_ml.get("top_url_vector") in {"javascript_url", "action_submitform", "submit_form"}
@@ -773,7 +1315,7 @@ def _reconcile_semantic_verdict(
             or ingest_data.get("xfa_analysis", {}).get("present")
             or ingest_data.get("qr_analysis", {}).get("suspicious_uris")
             or ingest_data.get("signature_matches")
-            or ingest_data.get("evasion_unpack_audit", {}).get("hex_escaped_names_decoded")
+            or _has_hex_escape_inspection_gap(ingest_data.get("evasion_unpack_audit") or {})
             or any(record.get("is_threat_trigger") for record in records)
             or len(benign_nav_indices) != len(catalog_action_records)
             or not 0 < len(benign_nav_indices) < len(records)
@@ -877,10 +1419,9 @@ def reconcile_taxonomy_observations(
     threat_triggers_set = triggers - _NON_THREAT_AUDIT_MARKERS
     password_locked = ingest_data.get("encryption_analysis", {}).get("password_locked")
     js_semantics = ingest_data.get("js_semantics", {})
-    evasion_audit = ingest_data.get("evasion_unpack_audit", {})
-    verified_benign_js = bool(js_semantics.get("is_verified_benign_js")) and not evasion_audit.get(
-        "hex_escaped_names_decoded"
-    )
+    evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
+    hex_gap = _has_hex_escape_inspection_gap(evasion_audit)
+    verified_benign_js = bool(js_semantics.get("is_verified_benign_js")) and not hex_gap
     if (
         verdict == "BENIGN"
         and not triggers
@@ -926,7 +1467,7 @@ def reconcile_taxonomy_observations(
         and not effective_tok("XFA")
         and not any(record.get("evidence_id") == "script:acroform_xfa" for record in records)
     )
-    if not evasion_audit.get("hex_escaped_names_decoded") and evasion_audit.get("objstm_unpack_complete", True):
+    if not hex_gap and evasion_audit.get("objstm_unpack_complete", True):
         benign_actions_only = not scripts and all(_is_benign_catalog_action(record) for record in catalog_actions)
         inspected_oa = max(
             int("action:open_action" in benign_catalog_ids), int(audit.get("inspected_benign_openaction_tokens", 0))
@@ -1012,7 +1553,7 @@ def reconcile_taxonomy_observations(
         "obfuscated_payload": zero_js_covered,
         "buffer_loop_staging": zero_js_covered,
         "auto_open_trigger": not scripts
-        and not evasion_audit.get("hex_escaped_names_decoded")
+        and not hex_gap
         and all(_is_benign_catalog_action(record) for record in catalog_actions)
         and effective_tok("OpenAction")
         <= max(int("action:open_action" in benign_catalog_ids), int(audit.get("inspected_benign_openaction_tokens", 0)))
@@ -1021,19 +1562,19 @@ def reconcile_taxonomy_observations(
         "active_form_or_exploit": verified_form_only
         or (
             not scripts
-            and not evasion_audit.get("hex_escaped_names_decoded")
+            and not hex_gap
             and no_xfa
             and effective_tok("AcroForm") + effective_tok("Acroform") <= int(audit.get("inspected_acroform_tokens", 0))
         ),
-        "embedded_dropper_or_launch": verified_form_only
-        or (not scripts and not evasion_audit.get("hex_escaped_names_decoded") and no_dropper),
+        "embedded_dropper_or_launch": verified_form_only or (not scripts and not hex_gap and no_dropper),
         "suspicious_uri_redirect": not phishing.get("suspicious_uris")
         and not uri_ml_triggered
-        and not evasion_audit.get("hex_escaped_names_decoded")
+        and not hex_gap
         and not any(record.get("action_type") in {"/SubmitForm", "/GoToR"} for record in records)
         and max(len(ingest_data.get("extracted_uris", ())), int(ingest_data.get("inspected_uri_tokens", 0)))
         >= effective_tok("URI"),
         "structural_parser_evasion": not evasion_audit.get("hex_escaped_names_decoded")
+        and not hex_gap
         and not effective_recovered
         and not any(
             record.get("stream_decode_failed") or record.get("decompression_ratio_exceeded") for record in records
@@ -1064,7 +1605,7 @@ def _has_complete_zero_js_coverage(ingest_data: dict[str, Any]) -> bool:
         or encryption.get("password_locked", False)
         or (bool(encryption) and encryption.get("graph_inspected") is not True)
         or evasion_audit.get("objstm_unpack_complete", True) is not True
-        or bool(evasion_audit.get("hex_escaped_names_decoded"))
+        or _has_hex_escape_inspection_gap(evasion_audit)
         or bool(differential.get("has_differential_evasion"))
         or bool(differential.get("anomalies"))
         or bool(ingest_data.get("codec_anomalies"))

@@ -15,7 +15,7 @@ import numpy as np
 import pikepdf
 import pymupdf as fitz
 
-from malpdf.scanner.forensic import EMBEDDED_URI_PATTERN, is_suspicious_uri
+from malpdf.scanner.forensic import EMBEDDED_URI_PATTERN, is_file_scheme_uri, is_suspicious_uri
 from malpdf.scanner.ingestion import (
     IMAGE_LURE_MIN_AREA,
     VISUAL_LURE_SUBTYPES,
@@ -502,7 +502,9 @@ def _active_keys(
             else (str(uri) if isinstance(uri, pikepdf.String) else "")
         )
         suspicious_uri = bool(uri_text) and (
-            is_suspicious_uri(uri_text, lure_phrases=lure_phrases)[0] or _is_uri_ml_or_gate(uri_text)
+            is_file_scheme_uri(uri_text)
+            or is_suspicious_uri(uri_text, lure_phrases=lure_phrases)[0]
+            or _is_uri_ml_or_gate(uri_text)
         )
         is_page = str(value.get("/Type")) == "/Page"
         action = str(value.get("/S") or "")

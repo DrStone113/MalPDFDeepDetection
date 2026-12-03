@@ -129,7 +129,9 @@ def _score_provenance(scan: dict[str, Any]) -> tuple[float | None, str | None]:
     ):
         evidence = dossier.get(key) or {}
         raw = evidence.get(raw_field)
-        if isinstance(raw, (int, float)) and (key != "navigation_semantic_calibration" or raw != evidence.get("calibrated_prob")):
+        if isinstance(raw, (int, float)) and (
+            key != "navigation_semantic_calibration" or raw != evidence.get("calibrated_prob")
+        ):
             return round(raw * 100, 2), evidence.get("score_source") or key
     return None, None
 
@@ -601,7 +603,8 @@ class AIThreatExplainer:
                 )
             )
             if bin_gen == "v4":
-                bin_desc = "**PDF-TransGraph v4** (đồ thị cấu trúc DAG Transformer 23 chiều, biểu diễn chuỗi kích hoạt `ActionSubgraphIR` 24 chiều và 29 đặc trưng tệp)"
+                bin_ver_label = str(dossier.get("model_version") or "PDF-TransGraph v4.1")
+                bin_desc = f"**{bin_ver_label}** (đồ thị cấu trúc DAG Transformer 23 chiều, biểu diễn chuỗi kích hoạt `ActionSubgraphIR` 24 chiều và 29 đặc trưng tệp)"
             elif bin_gen == "v3":
                 bin_desc = "**PDF-TransGraph v3** (đồ thị cấu trúc 23 chiều và 29 đặc trưng thống kê tệp)"
             else:

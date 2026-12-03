@@ -139,10 +139,38 @@ _SHARED_USER_CONTENT_PATH_PREFIXES: tuple[tuple[str, str], ...] = (
 _DUAL_USE_BENIGN_HOSTING_ROOTS: frozenset[str] = frozenset(
     """
     forms.gle forms.office.com onedrive.live.com sharepoint.com
-    firebaseapp.com firebasestorage.googleapis.com storage.googleapis.com
+    docs.google.com drive.google.com sites.google.com
+    firebaseapp.com firebasestorage.googleapis.com storage.googleapis.com googleapis.com
     web.app canva.site notion.site workers.dev pages.dev netlify.app vercel.app
-    blob.core.windows.net s3.amazonaws.com
+    blob.core.windows.net s3.amazonaws.com amazonaws.com cloudfront.net
+    github.com raw.githubusercontent.com gist.github.com gitlab.com bitbucket.org
+    github.io gitlab.io dropbox.com readthedocs.io readthedocs.org blogspot.com wordpress.com slideshare.net
+    huggingface.co hf.co zenodo.org figshare.com osf.io kaggle.com
+    colab.research.google.com codeocean.com archive.org web.archive.org pypi.org sourceforge.net
     """.split()
+)
+
+_PUBLIC_SHORTENER_DOMAINS: frozenset[str] = frozenset(
+    "bit.ly tinyurl.com t.co lnkd.in aka.ms goo.gl youtu.be 1drv.ms tiny.cc wp.me".split()
+)
+
+URI_SOURCE_PRIORITY: dict[str, int] = {
+    "javascript_url": 6,
+    "action_submitform": 6,
+    "submit_form": 6,
+    "action_launch": 5,
+    "action_gotor": 5,
+    "action_importdata": 5,
+    "qr_image": 5,
+    "action_uri": 3,
+    "annot_uri": 3,
+    "pdf_annot": 3,
+    "pdf_action": 3,
+    "flate_text_stream": 1,
+}
+
+ELIGIBLE_GATED_ROUTING_SOURCES: frozenset[str] = frozenset(
+    {"annot_uri", "action_uri", "pdf_annot", "pdf_action", "flate_text_stream"}
 )
 
 _ALLOWLISTED_TLDS: frozenset[str] = frozenset(
@@ -157,8 +185,17 @@ _ALLOWLISTED_TLDS: frozenset[str] = frozenset(
 
 _ALLOWLISTED_DOMAINS: frozenset[str] = frozenset(
     """
-    doi.org ieee.org acm.org orcid.org arxiv.org neurips.cc nips.cc nist.gov nasa.gov irs.gov
-    ietf.org rfc-editor.org iso.org w3.org apache.org gnu.org python.org mozilla.org
+    doi.org ieee.org acm.org orcid.org arxiv.org neurips.cc nips.cc icml.cc iclr.cc
+    nist.gov nasa.gov irs.gov federalregister.gov govinfo.gov regulations.gov gpo.gov loc.gov copyright.gov
+    ietf.org rfc-editor.org iana.org irtf.org iab.org icann.org isoc.org internetsociety.org
+    internic.net ripe.net arin.net apnic.net lacnic.net afrinic.net
+    itu.int 3gpp.org etsi.org unicode.org oasis-open.org ecma-international.org
+    opengeospatial.org ogc.org khronos.org opengroup.org
+    iso.org w3.org apache.org gnu.org python.org r-project.org perl.org mozilla.org
+    debian.org ubuntu.com kernel.org freebsd.org llvm.org openssl.org
+    mlr.press openreview.net aclanthology.org thecvf.com cvf.com aaai.org ijcai.org usenix.org iacr.org
+    siam.org ams.org aps.org aip.org iop.org acs.org rsc.org plos.org frontiersin.org
+    biorxiv.org medrxiv.org hal.science hal.archives-ouvertes.fr dblp.org jstor.org researchgate.net science.org sciencemag.org cell.com pnas.org
     springer.com elsevier.com sciencedirect.com nature.com wiley.com cambridge.org
     oup.com mdpi.com tandfonline.com wikipedia.org wikimedia.org creativecommons.org
     example.org example.com
@@ -181,9 +218,11 @@ _OFFICIAL_BRAND_ROOTS: dict[str, frozenset[str]] = {
             "bing.com",
         }
     ),
-    "office365": frozenset({"office.com", "microsoft.com", "microsoftonline.com"}),
-    "onedrive": frozenset({"onedrive.live.com", "live.com", "sharepoint.com"}),
-    "sharepoint": frozenset({"sharepoint.com", "microsoft.com"}),
+    "office365": frozenset({"office.com", "microsoft.com", "microsoftonline.com", "sharepoint.com", "live.com"}),
+    "onedrive": frozenset(
+        {"onedrive.live.com", "live.com", "sharepoint.com", "1drv.ms", "microsoft.com", "office.com"}
+    ),
+    "sharepoint": frozenset({"sharepoint.com", "microsoft.com", "office.com", "onedrive.live.com", "1drv.ms"}),
     "docusign": frozenset({"docusign.com", "docusign.net"}),
     "paypal": frozenset({"paypal.com", "paypalobjects.com"}),
     "apple": frozenset({"apple.com", "icloud.com", "cdn-apple.com"}),
@@ -258,8 +297,25 @@ def _host_matches(host: str, domains: frozenset[str]) -> bool:
     return any(host == d or host.endswith(f".{d}") for d in domains)
 
 
+_HTTP_RAW_AUTH_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*)", re.DOTALL)
+
+
+def _has_backslash_in_authority(raw_uri: str) -> bool:
+    m = _HTTP_RAW_AUTH_RE.match(_clean_control_chars(raw_uri))
+    if m is None:
+        return False
+    auth = m.group(1)
+    return "\\" in auth or "%5c" in auth.lower()
+
+
 def _split_url_host(raw_uri: str) -> tuple[str, str, str, str, str]:
     normalized = _clean_control_chars(raw_uri)
+    m_auth = _HTTP_RAW_AUTH_RE.match(normalized)
+    if m_auth is not None and "\\" in m_auth.group(1):
+        prefix_end = m_auth.start(1)
+        bs_pos = normalized.find("\\", prefix_end)
+        if bs_pos >= 0:
+            normalized = normalized[:bs_pos] + "/" + normalized[bs_pos + 1 :]
     candidate = normalized if "://" in normalized or ":" in normalized.split("/", 1)[0] else f"http://{normalized}"
     try:
         parts = urlsplit(candidate)
@@ -398,8 +454,69 @@ def _has_valid_public_dns_labels(host: str) -> bool:
     return tld.startswith("xn--") and len(tld) >= 6
 
 
+_BARE_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\Z")
+
+
+def uri_source_priority(source: str | None) -> int:
+    if not source:
+        return 5
+    return URI_SOURCE_PRIORITY.get(source, 5)
+
+
+_HTTP_AUTHORITY_SPLIT_RE = re.compile(r"^(https?)://([^/?#]+)(.*)\Z", re.IGNORECASE | re.DOTALL)
+
+
+def uri_provenance_key(raw_uri: str, *, trim_trailing_punct: bool = False) -> str:
+    """Case-normalize HTTP(S) scheme/host and default port while preserving exact path, query, and fragment."""
+    if not isinstance(raw_uri, str):
+        return ""
+    cleaned = _clean_control_chars(raw_uri)
+    if not cleaned:
+        return ""
+    if trim_trailing_punct and cleaned.lower().startswith(("http://", "https://")):
+        while cleaned and cleaned[-1] in ".,;:)}>\"'":
+            cleaned = cleaned[:-1]
+    cleaned = cleaned[:2048]
+    if not cleaned:
+        return ""
+    m = _HTTP_AUTHORITY_SPLIT_RE.match(cleaned)
+    if m is None:
+        scheme, sep, rest = cleaned.partition(":")
+        return f"{scheme.lower()}:{rest}" if sep else cleaned
+    scheme = m.group(1).lower()
+    raw_auth = m.group(2)
+    rest = m.group(3)
+    if rest == "/":
+        rest = ""
+    if "\\" in raw_auth or "%5c" in raw_auth.lower():
+        return f"{scheme}://{raw_auth.lower()}{rest}"
+    try:
+        parts = urlsplit(f"{scheme}://{raw_auth}/")
+        port = parts.port
+    except ValueError:
+        return f"{scheme}://{raw_auth.lower()}{rest}"
+    host = (parts.hostname or "").lower().rstrip(".")
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    host_str = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    authority = host_str if (port is None or default_port) else f"{host_str}:{port}"
+    if parts.username is not None:
+        userinfo = parts.username + (f":{parts.password}" if parts.password is not None else "")
+        authority = f"{userinfo}@{authority}"
+    return f"{scheme}://{authority}{rest}"
+
+
 def is_scorable_http_uri(raw_uri: str) -> bool:
-    scheme, _, host, _, _ = _split_url_host(raw_uri)
+    cleaned = _clean_control_chars(raw_uri)
+    if (
+        cleaned
+        and "://" not in cleaned
+        and "/" not in cleaned
+        and "?" not in cleaned
+        and "#" not in cleaned
+        and _BARE_EMAIL_RE.fullmatch(cleaned)
+    ):
+        return False
+    scheme, _, host, _, _ = _split_url_host(cleaned)
     if scheme not in {"http", "https"} or not host:
         return False
     if _is_ip_host(host):
@@ -429,6 +546,8 @@ def is_xml_xmp_namespace_uri(raw_uri: str) -> bool:
 
 def is_allowlisted_uri(raw_uri: str) -> bool:
     """Subdomain-aware closed high-trust allowlist excluding shared/user-content hosting roots."""
+    if _has_backslash_in_authority(raw_uri):
+        return False
     if is_xml_xmp_namespace_uri(raw_uri):
         return True
     scheme, netloc, host, path, query = _split_url_host(raw_uri)
@@ -436,7 +555,16 @@ def is_allowlisted_uri(raw_uri: str) -> bool:
         return False
     if "@" in unquote(netloc) or any(lbl.startswith("xn--") for lbl in host.split(".")):
         return False
-    if _PAYLOAD_OR_EXECUTABLE_SUFFIX.search(unquote(path + ("?" + query if query else ""))):
+    unq_path_low = unquote(path).lower()
+    unq_pq = unquote(path + ("?" + query if query else ""))
+    unq_pq_low = unq_pq.lower()
+    if (
+        unq_path_low.startswith("/deref/")
+        or "http://" in unq_pq_low
+        or "https://" in unq_pq_low
+        or "//" in unq_path_low
+        or _PAYLOAD_OR_EXECUTABLE_SUFFIX.search(unq_pq)
+    ):
         return False
     if _host_matches(host, _SHARED_USER_CONTENT_ROOTS):
         return False
@@ -526,15 +654,75 @@ def normalize_uri_for_lexical_features(raw_uri: str) -> tuple[str, str, str, str
     return scheme, netloc, host_norm, path_norm, query, body_norm
 
 
+def _has_unowned_brand_token(host: str, haystack: str) -> bool:
+    low = haystack.lower()
+    for brand, official in _OFFICIAL_BRAND_ROOTS.items():
+        if not _host_matches(host, official) and _BRAND_PATH_TOKEN_RES[brand].search(low):
+            return True
+    return False
+
+
+def _extract_raw_fragment(raw_uri: str) -> str:
+    cleaned = _clean_control_chars(raw_uri)[:2048]
+    idx = cleaned.find("#")
+    return unquote(cleaned[idx + 1 :]) if idx >= 0 else ""
+
+
 def is_bare_dual_use_hosted_uri(raw_uri: str) -> bool:
     """Identify dual-use user-content hosting links lacking standalone high-precision phishing lexical cues."""
-    _scheme, _netloc, host, path, _query, _body = normalize_uri_for_lexical_features(raw_uri)
-    in_dual_use = _host_matches(host, _DUAL_USE_BENIGN_HOSTING_ROOTS) or any(
-        (host == d or host.endswith(f".{d}")) and unquote(path).lower().startswith(pref)
-        for d, pref in _SHARED_USER_CONTENT_PATH_PREFIXES
-    )
-    if not in_dual_use:
+    if _has_backslash_in_authority(raw_uri):
         return False
+    _scheme, _netloc, host, path, query, _body = normalize_uri_for_lexical_features(raw_uri)
+    matched_root = max(
+        (root for root in _DUAL_USE_BENIGN_HOSTING_ROOTS if host == root or host.endswith(f".{root}")),
+        key=lambda r: (len(r), r),
+        default="",
+    )
+    if not matched_root:
+        matched_root = max(
+            (
+                d
+                for d, pref in _SHARED_USER_CONTENT_PATH_PREFIXES
+                if (host == d or host.endswith(f".{d}")) and unquote(path).lower().startswith(pref)
+            ),
+            key=lambda r: (len(r), r),
+            default="",
+        )
+    if not matched_root:
+        return False
+    subdomain_prefix = host[: -(len(matched_root) + 1)] if host.endswith(f".{matched_root}") else ""
+    sub_labels = [lbl for lbl in subdomain_prefix.split(".") if lbl]
+    s3_regional_ok = (
+        matched_root == "amazonaws.com"
+        and len(sub_labels) <= 3
+        and any(lbl == "s3" or lbl.startswith("s3-") for lbl in sub_labels)
+    )
+    if len(sub_labels) > 1 and not s3_regional_ok:
+        return False
+    frag_unq = _extract_raw_fragment(raw_uri)
+    unq_pq = f"{unquote(path)}?{unquote(query)}" if query else unquote(path)
+    unq_pqf = f"{unq_pq}#{frag_unq}" if frag_unq else unq_pq
+    lure_scope = f"{subdomain_prefix}/{unq_pqf}"
+    spa_frag = f"#{frag_unq}" if ("/" in frag_unq) else ""
+    brand_scope = f"{subdomain_prefix}/{spa_frag}" if host == "github.com" else lure_scope
+    if (
+        _LURE_PATH_TOKEN_RE.search(lure_scope)
+        or _PAYLOAD_OR_EXECUTABLE_SUFFIX.search(unq_pq)
+        or (bool(frag_unq) and bool(_PAYLOAD_OR_EXECUTABLE_SUFFIX.search(frag_unq)))
+        or _has_unowned_brand_token(host, brand_scope)
+    ):
+        return False
+    if any(lbl.isdigit() for lbl in sub_labels):
+        return False
+    academic_project_root = matched_root in {
+        "github.io",
+        "gitlab.io",
+        "readthedocs.io",
+        "readthedocs.org",
+        "huggingface.co",
+    }
+    max_digits = 4.0 if (academic_project_root and len(sub_labels) == 1) else 3.0
+    max_hyphens = 5.0 if (academic_project_root and len(sub_labels) <= 1) else 3.0
     vec = extract_url_lexical_features(raw_uri, tld_legit_probs={}, char_probs={})
     return (
         float(vec[2]) == 0.0
@@ -543,9 +731,37 @@ def is_bare_dual_use_hosted_uri(raw_uri: str) -> bool:
         and float(vec[23]) == 0.0
         and float(vec[24]) == 0.0
         and float(vec[25]) == 0.0
-        and float(vec[26]) == 0.0
-        and float(vec[13]) < 4.0
-        and float(vec[7]) <= 1.0
+        and float(vec[28]) <= max_digits
+        and float(vec[30]) <= max_hyphens
+    )
+
+
+def is_bare_public_shortener_uri(raw_uri: str) -> bool:
+    """Identify bare public shortener URLs lacking obfuscation, brand, lure, or payload cues."""
+    if _has_backslash_in_authority(raw_uri):
+        return False
+    _scheme, _netloc, host, path, query, _body = normalize_uri_for_lexical_features(raw_uri)
+    if host not in _PUBLIC_SHORTENER_DOMAINS:
+        return False
+    frag_unq = _extract_raw_fragment(raw_uri)
+    unq_pq = f"{unquote(path)}?{unquote(query)}" if query else unquote(path)
+    unq_pqf = f"{unq_pq}#{frag_unq}" if frag_unq else unq_pq
+    if (
+        _LURE_PATH_TOKEN_RE.search(unq_pqf)
+        or _PAYLOAD_OR_EXECUTABLE_SUFFIX.search(unq_pq)
+        or (bool(frag_unq) and bool(_PAYLOAD_OR_EXECUTABLE_SUFFIX.search(frag_unq)))
+        or _has_unowned_brand_token(host, unq_pqf)
+    ):
+        return False
+    vec = extract_url_lexical_features(raw_uri, tld_legit_probs={}, char_probs={})
+    return (
+        float(vec[2]) == 0.0
+        and float(vec[7]) == 0.0
+        and float(vec[8]) == 0.0
+        and float(vec[22]) == 0.0
+        and float(vec[23]) == 0.0
+        and float(vec[24]) == 0.0
+        and float(vec[25]) == 0.0
     )
 
 

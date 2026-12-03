@@ -82,9 +82,15 @@ class TransGraphV4Config:
     enable_tab: bool = True
     enable_action_ir: bool = True
     enable_spd_bias: bool = True
+    enable_consensus_gate: bool = False
+    consensus_gate_variant: str = "unweighted"
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if not self.enable_consensus_gate:
+            out.pop("enable_consensus_gate", None)
+            out.pop("consensus_gate_variant", None)
+        return out
 
 
 def extract_observable_action_ir_np(
@@ -600,6 +606,11 @@ class PDFTransGraphV4(nn.Module):
         self.tab_aux_head = nn.Linear(h, 1)
         self.graph_aux_head = nn.Linear(h, 1)
         self.ir_aux_head = nn.Linear(h, 1)
+        if config.consensus_gate_variant not in {"unweighted", "pbase_weighted"}:
+            raise ValueError(f"unsupported_consensus_gate_variant:{config.consensus_gate_variant}")
+        if config.enable_consensus_gate:
+            init_scale = 2.8 if config.consensus_gate_variant == "pbase_weighted" else 1.0
+            self.consensus_log_scale = nn.Parameter(torch.tensor(init_scale))
 
         self.ssl_tab_mask_token = nn.Parameter(torch.zeros(config.tab_dim))
         self.ssl_tab_head = nn.Linear(h, config.tab_dim)
@@ -607,6 +618,33 @@ class PDFTransGraphV4(nn.Module):
         self.ssl_node_type_head = nn.Linear(h, config.num_node_types)
         self.ssl_tab_proj = nn.Linear(h, h)
         self.ssl_graph_proj = nn.Linear(h, h)
+
+    def apply_consensus_gate(
+        self,
+        base_logits: torch.Tensor,
+        tab_aux_logits: torch.Tensor,
+        graph_aux_logits: torch.Tensor,
+        ir_aux_logits: torch.Tensor,
+        all_three: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Branchless 3-modality outlier damping using detached auxiliary branch probabilities."""
+        p_t = torch.sigmoid(tab_aux_logits.detach().float())
+        p_g = torch.sigmoid(graph_aux_logits.detach().float())
+        p_i = torch.sigmoid(ir_aux_logits.detach().float())
+        p_max = torch.maximum(torch.maximum(p_t, p_g), p_i)
+        p_min = torch.minimum(torch.minimum(p_t, p_g), p_i)
+        p_med = (p_t + p_g + p_i) - p_max - p_min
+        outlier_gap = torch.clamp(p_max - p_med, min=0.0)
+        if self.config.consensus_gate_variant == "pbase_weighted":
+            # Clamp <= 3.8 (< 4.0) keeps z - c * sigmoid(z) strictly increasing in base_logits.
+            scale = torch.clamp(F.softplus(self.consensus_log_scale.float()), max=3.8)
+            p_base = torch.sigmoid(base_logits.detach().float())
+            damp = scale * p_base * outlier_gap * (1.0 - p_med)
+        else:
+            damp = F.softplus(self.consensus_log_scale.float()) * outlier_gap * (1.0 - p_med)
+        effective_damp = all_three.to(torch.float32) * damp
+        calibrated = (base_logits.float() - effective_damp).to(base_logits.dtype)
+        return calibrated, effective_damp.to(base_logits.dtype)
 
     def forward(
         self,
@@ -678,7 +716,18 @@ class PDFTransGraphV4(nn.Module):
 
         mod_mask = torch.stack((has_tab, graph_present, ir_present), dim=-1)
         fused, weights = self.fusion((e_tab, e_graph, e_ir), mod_mask)
-        logits = self.classifier(fused).squeeze(-1)
+        base_logits = self.classifier(fused).squeeze(-1)
+        tab_aux_logits = self.tab_aux_head(e_tab).squeeze(-1)
+        graph_aux_logits = self.graph_aux_head(e_graph).squeeze(-1)
+        ir_aux_logits = self.ir_aux_head(e_ir).squeeze(-1)
+        if self.config.enable_consensus_gate:
+            all_three = has_tab & graph_present & ir_present
+            logits, consensus_damp = self.apply_consensus_gate(
+                base_logits, tab_aux_logits, graph_aux_logits, ir_aux_logits, all_three
+            )
+        else:
+            logits = base_logits
+            consensus_damp = None
         out = {
             "logits": logits,
             "weights": weights,
@@ -687,10 +736,13 @@ class PDFTransGraphV4(nn.Module):
             "tab_emb": e_tab,
             "graph_emb": e_graph,
             "ir_emb": e_ir,
-            "tab_aux_logits": self.tab_aux_head(e_tab).squeeze(-1),
-            "graph_aux_logits": self.graph_aux_head(e_graph).squeeze(-1),
-            "ir_aux_logits": self.ir_aux_head(e_ir).squeeze(-1),
+            "tab_aux_logits": tab_aux_logits,
+            "graph_aux_logits": graph_aux_logits,
+            "ir_aux_logits": ir_aux_logits,
         }
+        if consensus_damp is not None:
+            out["base_logits"] = base_logits
+            out["consensus_damp"] = consensus_damp
         if return_graph_details and node_gate_w is not None and pair_attn is not None:
             out["node_gate_weights"] = node_gate_w
             out["pair_attn"] = pair_attn

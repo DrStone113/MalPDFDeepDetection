@@ -25,7 +25,12 @@ if str(PROD_ROOT) not in sys.path:
 
 from malpdf.cdr.engine import is_navigation_destination
 from malpdf.models.v4_graph_numpy import collate_v4_numpy_feed, single_graph_tuple
-from malpdf.scanner.conformal import load_conformal_calibration
+from malpdf.scanner.conformal import (
+    load_conformal_calibration,
+    load_strict_candidate_conformal,
+    reject_onnx_external_data_bytes,
+    validate_candidate_regular_file,
+)
 from malpdf.scanner.forensic import (
     TRIGGER_FEATURES_V3,
     ForensicAttributionEngine,
@@ -109,28 +114,69 @@ class ONNXMalPDFScannerEngine:
         intra_op_threads: int = 2,
         decision_threshold: float | None = None,
         threat_intel: ThreatIntelProvider | None = None,
+        v4_contract_path: Path | str | None = None,
+        conformal_dir: Path | str | None = None,
     ) -> None:
+        if conformal_dir is not None and v4_contract_path is None:
+            raise ValueError("candidate_conformal_requires_v4_contract")
+        if v4_contract_path is not None and model_path is None:
+            raise ValueError("candidate_v4_contract_requires_explicit_model_path")
+        cand_v4_path = (
+            validate_candidate_regular_file(v4_contract_path, "candidate_v4_contract")
+            if v4_contract_path is not None
+            else None
+        )
+        raw_cand_contract = cand_v4_path.read_bytes() if cand_v4_path is not None else None
         self.ood_threshold = ood_threshold
         self.device = "onnxruntime-cpu"
         self.threat_intel = threat_intel
+        self.model_sha256: str | None = None
+        self.contract_sha256: str | None = (
+            hashlib.sha256(raw_cand_contract).hexdigest() if raw_cand_contract is not None else None
+        )
+        self.conformal_sha256: str | None = None
 
         resolved_manifest = Path(manifest_path) if manifest_path is not None else DEFAULT_MANIFEST_PATH
-        manifest_data = json.loads(resolved_manifest.read_text(encoding="utf-8")) if resolved_manifest.is_file() else {}
-        binary_meta = manifest_data.get("binary_model") or {}
-        use_manifest = model_path is None and "MALPDF_ONNX_MODEL_PATH" not in os.environ
-        resolved_model = Path(model_path) if model_path is not None else _select_default_onnx_path()
-        if use_manifest and binary_meta.get("filename"):
-            candidate_manifest_model = resolved_model.with_name(binary_meta["filename"])
-            if candidate_manifest_model.is_file() or binary_meta["filename"] in {
-                "pdf_transgraph_v4.onnx",
-                "pdf_transgraph_v2.onnx",
-            }:
-                resolved_model = candidate_manifest_model
-        if not resolved_model.is_file():
-            raise FileNotFoundError(f"ONNX model checkpoint unavailable: {resolved_model}")
-        expected_sha = binary_meta.get("sha256")
-        if use_manifest and expected_sha and hashlib.sha256(resolved_model.read_bytes()).hexdigest() != expected_sha:
-            raise ValueError("binary_onnx_sha256_mismatch")
+        cand_onnx_bytes: bytes | None = None
+        cand_onnx_sha: str | None = None
+        if cand_v4_path is not None:
+            manifest_data: dict[str, Any] = {}
+            binary_meta: dict[str, Any] = {}
+            use_manifest = False
+            resolved_model = validate_candidate_regular_file(model_path, "candidate_onnx_checkpoint")  # type: ignore[arg-type]
+            cand_contract_pre = json.loads(raw_cand_contract.decode("utf-8", errors="strict"))  # type: ignore[union-attr]
+            expected_onnx_sha = cand_contract_pre.get("onnx_sha256")
+            if not isinstance(expected_onnx_sha, str) or len(expected_onnx_sha) != 64:
+                raise ValueError("missing_candidate_onnx_sha256")
+            cand_onnx_bytes = resolved_model.read_bytes()
+            cand_onnx_sha = hashlib.sha256(cand_onnx_bytes).hexdigest()
+            if cand_onnx_sha != expected_onnx_sha:
+                raise ValueError("candidate_binary_onnx_sha256_mismatch")
+            reject_onnx_external_data_bytes(cand_onnx_bytes)
+            self.model_sha256 = cand_onnx_sha
+        else:
+            manifest_data = (
+                json.loads(resolved_manifest.read_text(encoding="utf-8")) if resolved_manifest.is_file() else {}
+            )
+            binary_meta = manifest_data.get("binary_model") or {}
+            use_manifest = model_path is None and "MALPDF_ONNX_MODEL_PATH" not in os.environ
+            resolved_model = Path(model_path) if model_path is not None else _select_default_onnx_path()
+            if use_manifest and binary_meta.get("filename"):
+                candidate_manifest_model = resolved_model.with_name(binary_meta["filename"])
+                if candidate_manifest_model.is_file() or binary_meta["filename"] in {
+                    "pdf_transgraph_v4.onnx",
+                    "pdf_transgraph_v2.onnx",
+                }:
+                    resolved_model = candidate_manifest_model
+            if not resolved_model.is_file():
+                raise FileNotFoundError(f"ONNX model checkpoint unavailable: {resolved_model}")
+            expected_sha = binary_meta.get("sha256")
+            if (
+                use_manifest
+                and expected_sha
+                and hashlib.sha256(resolved_model.read_bytes()).hexdigest() != expected_sha
+            ):
+                raise ValueError("binary_onnx_sha256_mismatch")
 
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
@@ -139,7 +185,7 @@ class ONNXMalPDFScannerEngine:
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
         self.bin_session = ort.InferenceSession(
-            str(resolved_model),
+            cand_onnx_bytes if cand_onnx_bytes is not None else str(resolved_model),
             sess_options=opts,
             providers=["CPUExecutionProvider"],
         )
@@ -147,6 +193,8 @@ class ONNXMalPDFScannerEngine:
         self.node_in_dim = int(input_shapes["node_features"][-1])
         self.tabular_in_features = int(input_shapes["tabular_features"][-1])
         self.is_v4 = "action_ir_features" in input_shapes
+        if cand_v4_path is not None and not self.is_v4:
+            raise ValueError("candidate_v4_contract_requires_v4_onnx")
         self.is_v3 = (not self.is_v4) and (self.tabular_in_features == 29)
         self.uses_regime_b = self.is_v4 or self.is_v3
         self.model_version = (
@@ -158,40 +206,50 @@ class ONNXMalPDFScannerEngine:
         if binary_meta.get("filename") == resolved_model.name:
             self.parameter_count = int(binary_meta.get("parameter_count", self.parameter_count))
 
-        resolved_scaler = Path(scaler_path) if scaler_path is not None else DEFAULT_SCALER_PATH
-        if not resolved_scaler.is_file():
-            fallback_scaler = REPO_ROOT / "configs" / "tabular_scaler.json"
-            if fallback_scaler.is_file():
-                resolved_scaler = fallback_scaler
+        if cand_v4_path is not None:
+            self.ingestion = InstantPDFIngestion(
+                scaler_path=scaler_path,
+                node_in_dim=self.node_in_dim,
+                as_numpy=True,
+                v4_contract_path=cand_v4_path,
+                candidate_v4_only=True,
+                v4_contract_bytes=raw_cand_contract,
+            )
+        else:
+            resolved_scaler = Path(scaler_path) if scaler_path is not None else DEFAULT_SCALER_PATH
+            if not resolved_scaler.is_file():
+                fallback_scaler = REPO_ROOT / "configs" / "tabular_scaler.json"
+                if fallback_scaler.is_file():
+                    resolved_scaler = fallback_scaler
 
-        v3_path = DEFAULT_V3_CONTRACT_PATH
-        if not v3_path.is_file():
-            v3_path = REPO_ROOT / "configs" / v3_path.name
-        v4_path = DEFAULT_V4_CONTRACT_PATH
-        if not v4_path.is_file():
-            v4_path = REPO_ROOT / "configs" / v4_path.name
-        contract_sha = binary_meta.get("contract_sha256")
-        if self.is_v4 and use_manifest and contract_sha:
-            raw_contract = v4_path.read_bytes()
-            if (
-                hashlib.sha256(raw_contract).hexdigest() != contract_sha
-                and hashlib.sha256(raw_contract.replace(b"\r\n", b"\n")).hexdigest() != contract_sha
-            ):
-                raise ValueError("transgraph_v4_contract_sha256_mismatch")
-        elif self.is_v3 and use_manifest and contract_sha:
-            raw_contract = v3_path.read_bytes()
-            if (
-                hashlib.sha256(raw_contract).hexdigest() != contract_sha
-                and hashlib.sha256(raw_contract.replace(b"\r\n", b"\n")).hexdigest() != contract_sha
-            ):
-                raise ValueError("transgraph_v3_contract_sha256_mismatch")
-        self.ingestion = InstantPDFIngestion(
-            scaler_path=resolved_scaler,
-            node_in_dim=self.node_in_dim,
-            as_numpy=True,
-            v3_contract_path=v3_path if self.is_v3 else None,
-            v4_contract_path=v4_path if self.is_v4 else None,
-        )
+            v3_path = DEFAULT_V3_CONTRACT_PATH
+            if not v3_path.is_file():
+                v3_path = REPO_ROOT / "configs" / v3_path.name
+            v4_path = DEFAULT_V4_CONTRACT_PATH
+            if not v4_path.is_file():
+                v4_path = REPO_ROOT / "configs" / v4_path.name
+            contract_sha = binary_meta.get("contract_sha256")
+            if self.is_v4 and use_manifest and contract_sha:
+                raw_contract = v4_path.read_bytes()
+                if (
+                    hashlib.sha256(raw_contract).hexdigest() != contract_sha
+                    and hashlib.sha256(raw_contract.replace(b"\r\n", b"\n")).hexdigest() != contract_sha
+                ):
+                    raise ValueError("transgraph_v4_contract_sha256_mismatch")
+            elif self.is_v3 and use_manifest and contract_sha:
+                raw_contract = v3_path.read_bytes()
+                if (
+                    hashlib.sha256(raw_contract).hexdigest() != contract_sha
+                    and hashlib.sha256(raw_contract.replace(b"\r\n", b"\n")).hexdigest() != contract_sha
+                ):
+                    raise ValueError("transgraph_v3_contract_sha256_mismatch")
+            self.ingestion = InstantPDFIngestion(
+                scaler_path=resolved_scaler,
+                node_in_dim=self.node_in_dim,
+                as_numpy=True,
+                v3_contract_path=v3_path if self.is_v3 else None,
+                v4_contract_path=v4_path if self.is_v4 else None,
+            )
         feature_names = (
             self.ingestion.v4_feature_names
             if self.is_v4
@@ -201,6 +259,12 @@ class ONNXMalPDFScannerEngine:
             raise ValueError("checkpoint_scaler_feature_count_mismatch")
 
         contract = self.ingestion.v4_contract if self.is_v4 else (self.ingestion.v3_contract if self.is_v3 else {})
+        if self.is_v4:
+            self.model_version = str(
+                contract.get("model_display_name") or binary_meta.get("model_version") or "PDF-TransGraph v4"
+            )
+            if "parameter_count" in contract:
+                self.parameter_count = int(contract["parameter_count"])
         self.temperature = float(contract.get("temperature", 1.0) if temperature is None else temperature)
         self.decision_threshold = float(
             contract.get("decision_threshold", 0.5) if decision_threshold is None else decision_threshold
@@ -209,21 +273,32 @@ class ONNXMalPDFScannerEngine:
             raise ValueError("temperature_must_be_positive_and_finite")
         if not 0.0 < self.decision_threshold < 1.0:
             raise ValueError("decision_threshold_must_be_between_zero_and_one")
-        expected_conf_sha = (
-            (binary_meta.get("conformal_sha256") or contract.get("conformal_calibration_sha256"))
-            if use_manifest
-            else contract.get("conformal_calibration_sha256")
-        )
-        enforce_conf = bool(self.is_v4 or (use_manifest and expected_sha and contract_sha))
-        self.conformal = load_conformal_calibration(
-            PROD_ROOT / "configs",
-            REPO_ROOT / "configs",
-            weights_sha256=contract.get("weights_npz_sha256") if enforce_conf else None,
-            temperature=self.temperature,
-            expected_sha256=expected_conf_sha if enforce_conf else None,
-        )
-        if self.is_v4 and expected_conf_sha and self.conformal is None:
-            raise FileNotFoundError("conformal_calibration_v4_unavailable")
+        if cand_v4_path is not None:
+            resolved_conf_dir = Path(conformal_dir) if conformal_dir is not None else cand_v4_path.parent
+            self.conformal, self.conformal_sha256 = load_strict_candidate_conformal(
+                resolved_conf_dir,
+                contract=contract,
+                center=self.ingestion.v4_center,
+                scale=self.ingestion.v4_scale,
+                temperature=self.temperature,
+                onnx_sha256=cand_onnx_sha,
+            )
+        else:
+            expected_conf_sha = (
+                (binary_meta.get("conformal_sha256") or contract.get("conformal_calibration_sha256"))
+                if use_manifest
+                else contract.get("conformal_calibration_sha256")
+            )
+            enforce_conf = bool(self.is_v4 or (use_manifest and expected_sha and contract_sha))
+            self.conformal = load_conformal_calibration(
+                PROD_ROOT / "configs",
+                REPO_ROOT / "configs",
+                weights_sha256=contract.get("weights_npz_sha256") if enforce_conf else None,
+                temperature=self.temperature,
+                expected_sha256=expected_conf_sha if enforce_conf else None,
+            )
+            if self.is_v4 and expected_conf_sha and self.conformal is None:
+                raise FileNotFoundError("conformal_calibration_v4_unavailable")
         self.forensic = ForensicAttributionEngine()
         self.uri_head = URILexicalHeadScorer(
             manifest_path=resolved_manifest if use_manifest else None,
@@ -578,6 +653,7 @@ class ONNXMalPDFScannerEngine:
             else ("v3_tabular_graph" if model_gen == "v3" else "v2_graph_ast")
         )
         static_dossier["model_generation"] = model_gen
+        static_dossier["model_version"] = self.model_version
         static_dossier["modality_schema"] = mod_schema
         if ingest_data.get("prediction_blockers"):
             dossier = (
@@ -585,6 +661,7 @@ class ONNXMalPDFScannerEngine:
                 if explain
                 else static_dossier
             )
+            dossier["model_version"] = self.model_version
             taxonomy_info = self.taxonomy.classify(
                 raw_pdf_bytes=data,
                 ingest_data=ingest_data,
@@ -785,6 +862,7 @@ class ONNXMalPDFScannerEngine:
                 saliency_method="occlusion",
                 model_generation=model_gen,
             )
+            forensic_dossier["model_version"] = self.model_version
             forensic_dossier["uri_ml_analysis"] = ingest_data["uri_ml_analysis"]
 
         graph_nodes: list[dict[str, Any]] = []

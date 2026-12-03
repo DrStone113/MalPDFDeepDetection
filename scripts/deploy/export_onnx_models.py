@@ -315,7 +315,7 @@ class ONNXPDFTransGraphV4(nn.Module):
         sink_dist: torch.Tensor,
         summary_12: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        fused, weights, pair_attn, gate_w, _, _, _ = _onnx_v4_encode_multimodal(
+        fused, weights, pair_attn, gate_w, e_tab, e_graph, ir_masked = _onnx_v4_encode_multimodal(
             self.model,
             tabular_features,
             action_ir_features,
@@ -331,7 +331,94 @@ class ONNXPDFTransGraphV4(nn.Module):
             summary_12,
         )
         logits = self.model.classifier(fused).squeeze(-1)
+        if self.model.config.enable_consensus_gate:
+            has_tab = tabular_features[:, 0] > -1e30
+            graph_present = node_pad_mask.sum(dim=1) > 0.5
+            ir_present = (action_ir_active.squeeze(-1) > 0.5) & graph_present
+            all_three = has_tab & graph_present & ir_present
+            tab_aux = self.model.tab_aux_head(e_tab).squeeze(-1)
+            graph_aux = self.model.graph_aux_head(e_graph).squeeze(-1)
+            ir_aux = self.model.ir_aux_head(ir_masked).squeeze(-1)
+            logits, _ = self.model.apply_consensus_gate(logits, tab_aux, graph_aux, ir_aux, all_three)
         return logits, weights, pair_attn, gate_w
+
+
+def export_candidate_v4_onnx(
+    model: PDFTransGraphV4,
+    out_onnx_path: Path,
+    sample_feeds: list[dict[str, np.ndarray]],
+    *,
+    allowed_root: Path | None = None,
+) -> dict[str, Any]:
+    """Export a candidate v4/v4.1 model outside production/ and verify opset-17 + ORT parity."""
+    prod_root = (REPO_ROOT / "production").resolve()
+    resolved_out = out_onnx_path.resolve()
+    if prod_root == resolved_out or prod_root in resolved_out.parents:
+        raise ValueError("candidate_export_must_not_write_under_production")
+    if allowed_root is not None:
+        root_resolved = allowed_root.resolve()
+        if root_resolved != resolved_out.parent and root_resolved not in resolved_out.parents:
+            raise ValueError("candidate_export_outside_allowed_root")
+    resolved_out.parent.mkdir(parents=True, exist_ok=True)
+    pt_model = model.to("cpu").eval()
+    wrapper = ONNXPDFTransGraphV4(pt_model).eval()
+    dummy_feed = sample_feeds[0]
+    input_names = list(EXPECTED_MULTILABEL_V4_ONNX_INPUTS[:-1])
+    dummy_args = tuple(torch.from_numpy(dummy_feed[name]) for name in input_names)
+    dynamic_axes = {
+        "tabular_features": {0: "batch"},
+        "action_ir_features": {0: "batch"},
+        "action_ir_active": {0: "batch"},
+        "node_features": {0: "batch", 1: "num_nodes"},
+        "node_types": {0: "batch", 1: "num_nodes"},
+        "deg_features": {0: "batch", 1: "num_nodes"},
+        "node_pad_mask": {0: "batch", 1: "num_nodes"},
+        "spd": {0: "batch", 1: "num_nodes", 2: "num_nodes"},
+        "direct_rel": {0: "batch", 1: "num_nodes", 2: "num_nodes"},
+        "root_depth": {0: "batch", 1: "num_nodes"},
+        "sink_dist": {0: "batch", 1: "num_nodes"},
+        "summary_12": {0: "batch"},
+        "logits": {0: "batch"},
+        "modality_weights": {0: "batch"},
+        "pair_attn": {0: "batch", 1: "num_nodes", 2: "num_nodes"},
+        "node_gate_weights": {0: "batch", 1: "num_nodes"},
+    }
+    torch.onnx.export(
+        wrapper,
+        dummy_args,
+        str(resolved_out),
+        export_params=True,
+        opset_version=17,
+        do_constant_folding=True,
+        input_names=input_names,
+        output_names=["logits", "modality_weights", "pair_attn", "node_gate_weights"],
+        dynamic_axes=dynamic_axes,
+        dynamo=False,
+    )
+    import onnx
+
+    proto = onnx.load(str(resolved_out))
+    opset = max((imp.version for imp in proto.opset_import if imp.domain in ("", "ai.onnx")), default=0)
+    control_ops = sorted({node.op_type for node in proto.graph.node if node.op_type in ("If", "Loop", "Scan")})
+    if opset != 17:
+        raise ValueError(f"unexpected_candidate_onnx_opset:{opset}")
+    if control_ops:
+        raise ValueError(f"candidate_onnx_contains_control_flow:{control_ops}")
+
+    session = ort.InferenceSession(str(resolved_out), providers=["CPUExecutionProvider"])
+    max_logit_diff = 0.0
+    for feed in sample_feeds:
+        max_logit_diff = max(max_logit_diff, float(_v4_parity(pt_model, session, feed)))
+    if max_logit_diff >= 1e-5:
+        raise ValueError(f"candidate_onnx_parity_exceeded:{max_logit_diff}")
+    return {
+        "onnx_path": str(resolved_out),
+        "onnx_sha256": hashlib.sha256(resolved_out.read_bytes()).hexdigest(),
+        "opset": opset,
+        "control_flow_ops": control_ops,
+        "max_logit_diff": max_logit_diff,
+        "feeds_checked": len(sample_feeds),
+    }
 
 
 class ONNXMultiLabelThreatNetV4(nn.Module):
@@ -1116,7 +1203,10 @@ def _export_and_verify_v4(models_dir: Path, configs_dir: Path) -> dict[str, obje
         URI_HEAD_V4_CONTRACT_PATH,
     ):
         if config_path.is_file():
-            (configs_dir / config_path.name).write_bytes(config_path.read_bytes())
+            raw_cfg = config_path.read_bytes()
+            if config_path in (V4_CONTRACT_PATH, V4_CONFORMAL_PATH):
+                raw_cfg = raw_cfg.replace(b"\r\n", b"\n")
+            (configs_dir / config_path.name).write_bytes(raw_cfg)
 
     d_bench = ing.ingest(tb)
     nf_b, nt_b, ei_b, er_b = (
@@ -1161,7 +1251,7 @@ def _export_and_verify_v4(models_dir: Path, configs_dir: Path) -> dict[str, obje
         "onnx_opset": 17,
         "binary_model": {
             "filename": bin_onnx_path.name,
-            "model_version": "PDF-TransGraph v4",
+            "model_version": str(contract.get("model_display_name") or "PDF-TransGraph v4"),
             "regime": contract["regime"],
             "source_run": contract["source_run"],
             "conformal_run": contract.get("conformal_run"),

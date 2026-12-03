@@ -1,12 +1,12 @@
 # MalPDF DeepDetection — Thư mục Triển khai Production (ONNX Runtime)
 
-Thư mục `production/` đóng gói dịch vụ kiểm tra PDF (**PDF-TransGraph v4** + **PDFMultiLabelThreatNet v4** 8 nhãn + **Mondrian Conformal v4**), giải thích XAI 3 nhánh, làm sạch tệp tại chỗ với `pikepdf` (CDR) và cổng kiểm tra Email (`.eml`) chạy hoàn toàn trên ONNX Runtime (không phụ thuộc `torch`).
+Thư mục `production/` đóng gói dịch vụ kiểm tra PDF (**PDF-TransGraph v4.1** + **PDFMultiLabelThreatNet v4** 8 nhãn + **PDFURILexicalHead v4** + **Mondrian Conformal v4.1** + chính sách hợp nhất tĩnh `v4.2`), giải thích XAI 3 nhánh, làm sạch tệp tại chỗ với `pikepdf` (CDR & CF-CDR) và cổng kiểm tra Email (`.eml`) chạy hoàn toàn trên ONNX Runtime (không phụ thuộc `torch`).
 
 > Tài liệu hướng dẫn triển khai và xử lý sự cố: [`docs/deployment_huggingface_and_onnx.md`](../docs/deployment_huggingface_and_onnx.md).
 
 ## 1. Cấu trúc thư mục
 
-- `models/pdf_transgraph_v4.onnx`: Mô hình nhị phân chính **PDF-TransGraph v4** (`Opset 17`, đồ thị DAG Shortest-Path Graphormer 23 chiều, biểu diễn chuỗi kích hoạt `ActionSubgraphIR` 24 chiều và 29 đặc trưng cấu trúc/tệp).
+- `models/pdf_transgraph_v4.onnx`: Mô hình nhị phân chính **PDF-TransGraph v4.1** (`Opset 17`, đồ thị DAG Shortest-Path Graphormer 23 chiều, biểu diễn chuỗi kích hoạt `ActionSubgraphIR` 24 chiều và 29 đặc trưng cấu trúc/tệp; huấn luyện bổ sung ghép đối xứng cây `filespec` `nt==7`/`rel=7`).
 - `models/multilabel_threat_net_v4.onnx`: Mô hình phân loại đa nhãn **PDFMultiLabelThreatNet v4** (`Opset 17`, đồng bộ thế hệ với `v4` qua đồ thị DAG 23 chiều, `ActionSubgraphIR` 24 chiều, 29 đặc trưng Regime-B `log1p`-RobustScaled và 16 chỉ báo phụ bị chặn log).
 - `configs/transgraph_v4_contract.json` & `configs/conformal_calibration_v4.json`: Khóa toàn vẹn mô hình v4 và hiệu chuẩn Mondrian Conformal v4 (SHA-256 chuẩn hóa `LF`, nhiệt độ hiệu chuẩn `Val_Calib`, ngưỡng quyết định và phân vị không tương thích theo lớp).
 - `configs/onnx_manifest.json`: Bảng đối chiếu SHA-256 mô hình/hợp đồng, sai số logit so với PyTorch (`< 1e-5`) và số liệu suy luận thực tế.
@@ -17,7 +17,7 @@ Thư mục `production/` đóng gói dịch vụ kiểm tra PDF (**PDF-TransGrap
 - `app.py`: Điểm khởi chạy tương thích với **Hugging Face Spaces (ZeroGPU & CPU)** và Uvicorn độc lập.
 - `Dockerfile` & `requirements.txt`: Cấu hình đóng gói container chỉ dùng `onnxruntime`.
 
-## 2. Độ khớp ONNX Runtime (`PDF-TransGraph v4`)
+## 2. Độ khớp ONNX Runtime (`PDF-TransGraph v4.1`)
 
 - **Kiến trúc nhánh phẳng (`0` nút điều khiển rẽ nhánh `If`/`Loop`/`Scan`):** toàn bộ luồng đồ thị DAG, ma trận đường đi ngắn nhất và `ActionSubgraphIR` chạy thuần trên toán tử ma trận Opset 17.
 - **Độ khớp số học (27 mẫu Phase 2, fixture thật & đồ thị rỗng):** sai lệch logit tối đa `< 1e-5`, trùng khớp phán quyết và trạng thái Mondrian Conformal với PyTorch.

@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - optional on lightweight extraction-onl
     ort = None  # type: ignore[assignment]
 
 from malpdf.scanner.uri_lexical import (
+    ELIGIBLE_GATED_ROUTING_SOURCES,
     URI_LEXICAL_FEATURE_NAMES,
     URI_LEXICAL_SCHEMA_VERSION,
     URI_LOG1P_INDICES,
@@ -25,8 +26,11 @@ from malpdf.scanner.uri_lexical import (
     extract_url_lexical_features,
     is_allowlisted_uri,
     is_bare_dual_use_hosted_uri,
+    is_bare_public_shortener_uri,
     is_scorable_http_uri,
     is_xml_xmp_namespace_uri,
+    uri_provenance_key,
+    uri_source_priority,
 )
 
 _HEX256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -378,6 +382,12 @@ class URILexicalHeadScorer:
         calibrated = _sigmoid_np(self.platt_a * logits + self.platt_b)
         return np.asarray(calibrated, dtype=np.float64)
 
+    @staticmethod
+    def _routes_to_gated_tier(cand_url: str, cand_sources: set[str]) -> bool:
+        if not cand_sources or not (cand_sources <= ELIGIBLE_GATED_ROUTING_SOURCES):
+            return False
+        return is_bare_dual_use_hosted_uri(cand_url) or is_bare_public_shortener_uri(cand_url)
+
     def _evaluate_pdf_candidates(
         self,
         extracted_uris: Sequence[dict[str, Any]],
@@ -387,10 +397,17 @@ class URILexicalHeadScorer:
     ) -> dict[str, Any]:
         filtered_xml = 0
         allowlisted = 0
-        pdf_seen: dict[str, str] = {}
-        qr_seen: dict[str, str] = {}
+        pdf_seen: dict[str, tuple[str, str]] = {}
+        qr_seen: dict[str, tuple[str, str]] = {}
+        url_sources: dict[str, set[str]] = {}
 
-        def collect(target: dict[str, str], raw_candidate: str, source_vec: str) -> None:
+        def collect(
+            target: dict[str, tuple[str, str]],
+            raw_candidate: str,
+            source_vec: str,
+            extra_sources: Sequence[str] = (),
+            prov_key_hint: str | None = None,
+        ) -> None:
             nonlocal filtered_xml, allowlisted
             canon = canonicalize_extracted_uri(raw_candidate)
             if canon is None:
@@ -404,33 +421,64 @@ class URILexicalHeadScorer:
             if is_allowlisted_uri(raw_clean):
                 allowlisted += 1
                 return
-            if raw_clean not in target:
-                target[raw_clean] = source_vec
+            pkey = prov_key_hint or uri_provenance_key(raw_clean)
+            srcs = url_sources.setdefault(pkey, set())
+            srcs.add(source_vec)
+            for extra in extra_sources:
+                if extra:
+                    srcs.add(str(extra))
+            prev = target.get(pkey)
+            if prev is None or uri_source_priority(source_vec) > uri_source_priority(prev[1]):
+                target[pkey] = (raw_clean, source_vec)
 
         for item in extracted_uris:
             if not isinstance(item, Mapping):
                 continue
             cand = str(item.get("raw_uri") or item.get("uri") or "")
-            src = str(item.get("source") or "pdf_action")
-            collect(pdf_seen, cand, src)
+            raw_src = item.get("source")
+            src = str(raw_src) if isinstance(raw_src, str) and raw_src else "pdf_action"
+            raw_srcs = item.get("sources")
+            extras = (
+                [str(s) for s in raw_srcs if isinstance(s, str) and s]
+                if isinstance(raw_srcs, (list, tuple, set, frozenset))
+                else []
+            )
+            pk_hint = item.get("provenance_key")
+            collect(pdf_seen, cand, src, extras, str(pk_hint) if isinstance(pk_hint, str) and pk_hint else None)
 
         for qr_item in qr_uris:
             collect(qr_seen, str(qr_item), "qr_image")
 
+        def best_entry(pkey: str, raw_u: str, fallback: str) -> tuple[str, str, str]:
+            srcs = url_sources.get(pkey)
+            if not srcs:
+                return (pkey, raw_u, fallback)
+            chosen_vec = max(srcs, key=lambda s: (uri_source_priority(s), s == "qr_image", s == fallback))
+            if chosen_vec == "qr_image" and pkey in qr_seen:
+                return (pkey, qr_seen[pkey][0], chosen_vec)
+            return (pkey, raw_u, chosen_vec)
+
         unique_pool = set(pdf_seen) | set(qr_seen)
         limit = max(0, int(max_candidates))
         if limit == 0:
-            candidates: list[tuple[str, str]] = []
+            admitted_entries: list[tuple[str, str, str]] = []
         elif len(unique_pool) <= limit:
-            candidates = list(pdf_seen.items()) + [(u, v) for u, v in qr_seen.items() if u not in pdf_seen]
+            admitted_entries = [best_entry(pk, u, v) for pk, (u, v) in pdf_seen.items()] + [
+                best_entry(pk, u, v) for pk, (u, v) in qr_seen.items() if pk not in pdf_seen
+            ]
         else:
             qr_cap = min(len(qr_seen), limit if limit < 2 else max(1, min(64, limit // 4)))
-            qr_admitted = list(qr_seen.items())[:qr_cap]
-            qr_admitted_set = {u for u, _ in qr_admitted}
+            qr_items = list(qr_seen.items())[:qr_cap]
+            qr_admitted = [best_entry(pk, u, v) for pk, (u, v) in qr_items]
+            qr_admitted_keys = {pk for pk, _ in qr_items}
             pdf_cap = max(0, limit - len(qr_admitted))
-            pdf_admitted = [(u, v) for u, v in pdf_seen.items() if u not in qr_admitted_set][:pdf_cap]
-            candidates = pdf_admitted + qr_admitted
+            pdf_admitted = [best_entry(pk, u, v) for pk, (u, v) in pdf_seen.items() if pk not in qr_admitted_keys][
+                :pdf_cap
+            ]
+            admitted_entries = pdf_admitted + qr_admitted
 
+        candidates = [(u, v) for _, u, v in admitted_entries]
+        candidate_keys = [pk for pk, _, _ in admitted_entries]
         dropped_count = max(0, len(unique_pool) - len(candidates))
         vector_counts: dict[str, int] = {}
         for _, vec_name in candidates:
@@ -439,6 +487,8 @@ class URILexicalHeadScorer:
         if not self.model_loaded or not candidates:
             return {
                 "candidates": candidates,
+                "candidate_keys": candidate_keys,
+                "url_sources": url_sources,
                 "probs": np.zeros((0,), dtype=np.float64),
                 "filtered_xml": filtered_xml,
                 "allowlisted": allowlisted,
@@ -449,6 +499,8 @@ class URILexicalHeadScorer:
         probs = self.score_urls([pair[0] for pair in candidates])
         return {
             "candidates": candidates,
+            "candidate_keys": candidate_keys,
+            "url_sources": url_sources,
             "probs": probs,
             "filtered_xml": filtered_xml,
             "allowlisted": allowlisted,
@@ -462,10 +514,12 @@ class URILexicalHeadScorer:
             raise RuntimeError("uri_lexical_model_not_loaded")
         evaluated = self._evaluate_pdf_candidates(extracted_uris, qr_uris=qr_uris)
         probs = evaluated["probs"]
+        url_sources = evaluated["url_sources"]
+        cand_keys = evaluated["candidate_keys"]
         eligible = [
             float(probs[i])
-            for i, (cand_url, _vec) in enumerate(evaluated["candidates"])
-            if not is_bare_dual_use_hosted_uri(cand_url)
+            for i, (cand_url, vec_name) in enumerate(evaluated["candidates"])
+            if not self._routes_to_gated_tier(cand_url, url_sources.get(cand_keys[i], {vec_name}))
         ]
         return max(eligible) if eligible else 0.0
 
@@ -478,6 +532,8 @@ class URILexicalHeadScorer:
     ) -> dict[str, Any]:
         evaluated = self._evaluate_pdf_candidates(extracted_uris, qr_uris=qr_uris, max_candidates=max_candidates)
         candidates = evaluated["candidates"]
+        cand_keys = evaluated["candidate_keys"]
+        url_sources = evaluated["url_sources"]
         probs = evaluated["probs"]
         filtered_xml = evaluated["filtered_xml"]
         allowlisted = evaluated["allowlisted"]
@@ -507,8 +563,9 @@ class URILexicalHeadScorer:
 
         or_gate_indices = [
             i
-            for i, (cand_url, _vec) in enumerate(candidates)
-            if float(probs[i]) >= self.t_high and not is_bare_dual_use_hosted_uri(cand_url)
+            for i, (cand_url, vec_name) in enumerate(candidates)
+            if float(probs[i]) >= self.t_high
+            and not self._routes_to_gated_tier(cand_url, url_sources.get(cand_keys[i], {vec_name}))
         ]
         gated_indices = [i for i in range(len(candidates)) if float(probs[i]) >= self.t_low]
         if or_gate_indices:

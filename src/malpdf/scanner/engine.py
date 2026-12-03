@@ -19,7 +19,11 @@ from malpdf.models.pdf_transgraph import PDFTransGraph
 from malpdf.models.pdf_transgraph_v3 import PDFTransGraphV3, TransGraphV3Config, _segment_softmax, load_v3_weights_npz
 from malpdf.models.pdf_transgraph_v4 import PDFTransGraphV4, TransGraphV4Config, load_v4_weights_npz
 from malpdf.models.v4_graph_numpy import collate_v4_numpy_feed, single_graph_tuple
-from malpdf.scanner.conformal import load_conformal_calibration
+from malpdf.scanner.conformal import (
+    load_conformal_calibration,
+    load_strict_candidate_conformal,
+    validate_candidate_regular_file,
+)
 from malpdf.scanner.forensic import (
     TRIGGER_FEATURES_V3,
     ForensicAttributionEngine,
@@ -104,10 +108,27 @@ class MalPDFScannerEngine:
         ood_threshold: float = -0.85,
         decision_threshold: float | None = None,
         threat_intel: ThreatIntelProvider | None = None,
+        v4_contract_path: Path | str | None = None,
+        conformal_dir: Path | str | None = None,
     ) -> None:
+        if conformal_dir is not None and v4_contract_path is None:
+            raise ValueError("candidate_conformal_requires_v4_contract")
+        if v4_contract_path is not None and model_path is None:
+            raise ValueError("candidate_v4_contract_requires_explicit_model_path")
+        cand_v4_path = (
+            validate_candidate_regular_file(v4_contract_path, "candidate_v4_contract")
+            if v4_contract_path is not None
+            else None
+        )
+        raw_cand_contract = cand_v4_path.read_bytes() if cand_v4_path is not None else None
         self.ood_threshold = ood_threshold
         self._model_lock = RLock()
         self.threat_intel = threat_intel
+        self.model_sha256: str | None = None
+        self.contract_sha256: str | None = (
+            hashlib.sha256(raw_cand_contract).hexdigest() if raw_cand_contract is not None else None
+        )
+        self.conformal_sha256: str | None = None
 
         if device == "auto":
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -121,7 +142,11 @@ class MalPDFScannerEngine:
             else _select_default_model_path()
         )
         if model_path is not None:
-            resolved_path = Path(model_path)
+            resolved_path = (
+                validate_candidate_regular_file(model_path, "candidate_npz_checkpoint")
+                if cand_v4_path is not None
+                else Path(model_path)
+            )
         elif (
             "MALPDF_MODEL_PATH" not in os.environ
             and dynamic_default == FALLBACK_V3_MODEL_PATH
@@ -138,8 +163,21 @@ class MalPDFScannerEngine:
         if resolved_path is None or not resolved_path.is_file():
             raise FileNotFoundError(f"Trained model checkpoint unavailable: {resolved_path}")
         is_npz = resolved_path.suffix.lower() == ".npz"
-        ckpt_sha = hashlib.sha256(resolved_path.read_bytes()).hexdigest() if is_npz else ""
-        self.ingestion = InstantPDFIngestion(scaler_path=scaler_path) if is_npz else None  # type: ignore[assignment]
+        if cand_v4_path is not None and not is_npz:
+            raise ValueError("candidate_v4_contract_requires_npz_checkpoint")
+        npz_bytes = resolved_path.read_bytes() if is_npz else b""
+        ckpt_sha = hashlib.sha256(npz_bytes).hexdigest() if is_npz else ""
+        if is_npz:
+            self.model_sha256 = ckpt_sha
+        if cand_v4_path is not None:
+            self.ingestion = InstantPDFIngestion(
+                scaler_path=scaler_path,
+                v4_contract_path=cand_v4_path,
+                candidate_v4_only=True,
+                v4_contract_bytes=raw_cand_contract,
+            )
+        else:
+            self.ingestion = InstantPDFIngestion(scaler_path=scaler_path) if is_npz else None  # type: ignore[assignment]
         v4_sha = (
             self.ingestion.v4_contract.get("weights_npz_sha256") if (is_npz and self.ingestion.v4_contract) else None
         )
@@ -149,22 +187,26 @@ class MalPDFScannerEngine:
         self.is_v4 = bool(
             is_npz
             and self.ingestion.v4_contract
-            and (ckpt_sha == v4_sha or (ckpt_sha != v3_sha and "v4" in resolved_path.name.lower()))
+            and (
+                cand_v4_path is not None
+                or ckpt_sha == v4_sha
+                or (ckpt_sha != v3_sha and "v4" in resolved_path.name.lower())
+            )
         )
         self.is_v3 = bool(is_npz and not self.is_v4)
         self.uses_regime_b = self.is_v4 or self.is_v3
         if self.is_v4:
-            self.model_version = "PDF-TransGraph v4"
             contract = self.ingestion.v4_contract
             if not contract:
                 raise FileNotFoundError("TransGraph v4 inference contract unavailable")
             if ckpt_sha != contract["weights_npz_sha256"]:
                 raise ValueError("binary_npz_sha256_mismatch")
+            self.model_version = str(contract.get("model_display_name") or "PDF-TransGraph v4")
             config_v4 = TransGraphV4Config(**contract["model_config"])
             self.node_in_dim = config_v4.node_dim
             self.tabular_in_features = config_v4.tab_dim
             self.model: Any = PDFTransGraphV4(config_v4).to(self.device)
-            load_v4_weights_npz(self.model, resolved_path, map_location=self.device)
+            load_v4_weights_npz(self.model, io.BytesIO(npz_bytes), map_location=self.device)
             feature_names = self.ingestion.v4_feature_names
         elif self.is_v3:
             self.model_version = "PDF-TransGraph v3.2b"
@@ -177,7 +219,7 @@ class MalPDFScannerEngine:
             self.node_in_dim = config.node_dim
             self.tabular_in_features = config.tab_dim
             self.model = PDFTransGraphV3(config).to(self.device)
-            load_v3_weights_npz(self.model, resolved_path, map_location=self.device)
+            load_v3_weights_npz(self.model, io.BytesIO(npz_bytes), map_location=self.device)
             feature_names = self.ingestion.v3_feature_names
         else:
             self.model_version = "PDF-TransGraph v2"
@@ -204,16 +246,26 @@ class MalPDFScannerEngine:
             raise ValueError("temperature_must_be_positive_and_finite")
         if not 0.0 < self.decision_threshold < 1.0:
             raise ValueError("decision_threshold_must_be_between_zero_and_one")
-        expected_conf_sha = contract.get("conformal_calibration_sha256")
-        self.conformal = load_conformal_calibration(
-            REPO_ROOT / "production" / "configs",
-            REPO_ROOT / "configs",
-            weights_sha256=contract.get("weights_npz_sha256"),
-            temperature=self.temperature,
-            expected_sha256=expected_conf_sha,
-        )
-        if self.is_v4 and expected_conf_sha and self.conformal is None:
-            raise FileNotFoundError("conformal_calibration_v4_unavailable")
+        if cand_v4_path is not None:
+            resolved_conf_dir = Path(conformal_dir) if conformal_dir is not None else cand_v4_path.parent
+            self.conformal, self.conformal_sha256 = load_strict_candidate_conformal(
+                resolved_conf_dir,
+                contract=contract,
+                center=self.ingestion.v4_center,
+                scale=self.ingestion.v4_scale,
+                temperature=self.temperature,
+            )
+        else:
+            expected_conf_sha = contract.get("conformal_calibration_sha256")
+            self.conformal = load_conformal_calibration(
+                REPO_ROOT / "production" / "configs",
+                REPO_ROOT / "configs",
+                weights_sha256=contract.get("weights_npz_sha256"),
+                temperature=self.temperature,
+                expected_sha256=expected_conf_sha,
+            )
+            if self.is_v4 and expected_conf_sha and self.conformal is None:
+                raise FileNotFoundError("conformal_calibration_v4_unavailable")
         self.model.eval()
         self.model_path: Path | None = resolved_path
         self.weights_loaded = True
@@ -571,6 +623,7 @@ class MalPDFScannerEngine:
             else ("v3_tabular_graph" if model_gen == "v3" else "v2_graph_ast")
         )
         static_dossier["model_generation"] = model_gen
+        static_dossier["model_version"] = self.model_version
         static_dossier["modality_schema"] = mod_schema
         if ingest_data.get("prediction_blockers"):
             dossier = (
@@ -578,6 +631,7 @@ class MalPDFScannerEngine:
                 if explain
                 else static_dossier
             )
+            dossier["model_version"] = self.model_version
             taxonomy_info = self.taxonomy.classify(
                 raw_pdf_bytes=data,
                 ingest_data=ingest_data,
@@ -750,6 +804,7 @@ class MalPDFScannerEngine:
                 xai_proof_metrics=proof_metrics,
                 model_generation=model_gen,
             )
+            forensic_dossier["model_version"] = self.model_version
             forensic_dossier["uri_ml_analysis"] = ingest_data["uri_ml_analysis"]
 
         graph_nodes: list[dict[str, Any]] = []

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from copy import copy
 from functools import partial
 import hashlib
@@ -10,6 +11,8 @@ import math
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import unquote, urlsplit
+import xml.etree.ElementTree as ET
 import zlib
 
 import numpy as np
@@ -40,9 +43,11 @@ from malpdf.extraction.media import (
     jbig2_structure,
     jpeg_structure,
     jpx_structure,
+    png_structure,
 )
 from malpdf.features.contract_v3 import DERIVED, FEATURES, LEXICAL, RAW, log_matrix
 from malpdf.scanner.forensic import (
+    _URI_PAYLOAD,
     _strip_diacritics,
     evaluate_javascript_semantics,
     invalidate_incomplete_javascript_verification,
@@ -59,6 +64,8 @@ from malpdf.scanner.uri_lexical import (
     extract_plain_text_urls,
     is_allowlisted_uri,
     is_xml_xmp_namespace_uri,
+    uri_provenance_key,
+    uri_source_priority,
 )
 from malpdf.static.js_ast import CodeInspectionError
 from malpdf.static.raw_scan import count_acroform_names, scan_raw_pdf_tokens
@@ -252,6 +259,71 @@ _AUDITED_STREAM_TOKENS = (
 )
 _TYPE1_REASONS = {"type1_segment_header_invalid", "type1_segment_truncated", "type1_end_marker_missing"}
 _WOFF_REASONS = {"woff_header_invalid", "woff_directory_truncated", "woff_table_bounds_invalid", "woff_table_overlap"}
+_HEX_EVASION_TRIGGER_NAMES = frozenset(
+    {
+        "JS",
+        "JavaScript",
+        "AA",
+        "OpenAction",
+        "AcroForm",
+        "Acroform",
+        "JBIG2Decode",
+        "JB2",
+        "ObjStm",
+        "RichMedia",
+        "RichMediaExecute",
+        "Launch",
+        "EmbeddedFile",
+        "EmbeddedFiles",
+        "XFA",
+        "GoToR",
+        "GoToE",
+        "SubmitForm",
+        "ImportData",
+        "FileAttachment",
+        "Movie",
+        "Sound",
+        "Rendition",
+        "3D",
+        "U3D",
+        "PRC",
+        "Encrypt",
+    }
+)
+_TYPE1_TRAILER_RE = re.compile(rb"\A[\x00 \t\r\n\v\f0]*(?:cleartomark[\x00 \t\r\n\v\f]*)?\Z")
+_BENIGN_ASCIIHEX_FONT_TRAILER_RE = re.compile(
+    rb"\A(?:>[\x00 \t\r\n\v\f]*)?[\x00 \t\r\n\v\f0]*(?:cleartomark[\x00 \t\r\n\v\f]*)?(?:%[^\r\n]*(?:[\r\n]+|\Z))*\Z"
+)
+_PASSIVE_COMPANION_SUFFIXES = frozenset(
+    {
+        ".xml",
+        ".tex",
+        ".bib",
+        ".bbl",
+        ".sty",
+        ".cls",
+        ".bst",
+        ".def",
+        ".cfg",
+        ".clo",
+        ".fd",
+        ".dat",
+        ".txt",
+        ".md",
+        ".rst",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".pdf",
+        ".eps",
+    }
+)
+_REL_PDF_TARGET_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.pdf\Z", re.IGNORECASE)
 
 
 def normalize_pdf_hex_names(raw_bytes: bytes) -> tuple[bytes, int]:
@@ -410,6 +482,13 @@ def _codec_reasons(inspect, body: bytes, *, include_unsupported: bool = False) -
 def _font_anomaly_reasons(body: bytes, key: str, subtype: str, *, measured_length: int | None = None) -> list[str]:
     signature = body[:4]
     if key == "/FontFile":
+        lead = body.lstrip(b"\x00 \t\r\n")
+        if (
+            lead.startswith(b"%!PS-Adobe-")
+            and b"eexec" in lead
+            and (b"/FontName" in lead or b"/FontType" in lead or b"currentdict" in lead)
+        ):
+            return []
         return sorted(_TYPE1_REASONS.intersection(_codec_reasons(inspect_type1, body)))
     if key == "/FontFile3" and signature in {b"wOFF", b"wOF2"}:
         inspect = partial(inspect_woff, budget=DecodeBudget(_STATIC_BYTE_LIMIT), max_expansion_ratio=20)
@@ -432,6 +511,229 @@ def _font_anomaly_reasons(body: bytes, key: str, subtype: str, *, measured_lengt
             for code in _codec_reasons(inspect_cff, body, include_unsupported=True)
         ]
     return []
+
+
+def _recover_benign_font_wrapper_stream(
+    stream: pikepdf.Stream,
+    raw: bytes,
+    wrappers: list[str],
+    codec_filter: str,
+    reasons: list[str],
+    budget: DecodeBudget,
+) -> bytes | None:
+    if codec_filter not in {"/FontFile", "/FontFile2", "/FontFile3"} or not raw or budget.remaining <= 0:
+        return None
+    cap = min(
+        budget.remaining,
+        _CODEC_FILTER_LIMITS.max_stage_bytes,
+        max(len(raw), 1) * _CODEC_FILTER_LIMITS.max_expansion_ratio,
+    )
+    if cap <= 0:
+        return None
+    parms = _stream_decode_parms(stream, wrappers)
+    if isinstance(parms, list) and len(parms) == 1:
+        parms = parms[0]
+    flate_no_predictor = wrappers in (["/FlateDecode"], ["/Fl"]) and (
+        parms is None or (isinstance(parms, dict) and int(parms.get("/Predictor", 1) or 1) == 1)
+    )
+
+    decoded: bytes | None = None
+    sync_flush_only = False
+    if reasons == ["trailing_flate_data"] and flate_no_predictor:
+        dec = zlib.decompressobj()
+        out = bytearray()
+        try:
+            for start in range(0, len(raw), 16 * 1024):
+                chunk = raw[start : start + 16 * 1024]
+                part = dec.decompress(chunk, cap - len(out) + 1)
+                out.extend(part)
+                budget.remaining = max(0, budget.remaining - len(part))
+                if dec.unconsumed_tail or len(out) > cap:
+                    return None
+                if dec.eof:
+                    trailing = dec.unused_data + raw[start + len(chunk) :]
+                    ok_pad = 0 < len(trailing) <= 64 and trailing.strip(b"\x00 \t\r\n\v\f") == b""
+                    ok_t1 = (
+                        codec_filter == "/FontFile"
+                        and 0 < len(trailing) <= 4096
+                        and bool(_TYPE1_TRAILER_RE.fullmatch(trailing))
+                    )
+                    if not (ok_pad or ok_t1):
+                        return None
+                    decoded = bytes(out)
+                    break
+        except zlib.error:
+            return None
+    elif (
+        set(reasons) == {"trailing_asciihex_data"}
+        and codec_filter in {"/FontFile", "/FontFile2", "/FontFile3"}
+        and 1 <= len(wrappers) <= 4
+        and any(w in ("/ASCIIHexDecode", "/AHx") for w in wrappers)
+    ):
+        ahx_idx = next(idx for idx, w in enumerate(wrappers) if w in ("/ASCIIHexDecode", "/AHx"))
+        all_parms = _stream_decode_parms(stream, wrappers)
+        parms_list = all_parms if isinstance(all_parms, list) and len(all_parms) == len(wrappers) else None
+        if ahx_idx > 0:
+            pre_res = decode_filters(
+                raw,
+                wrappers[:ahx_idx],
+                decode_parms=parms_list[:ahx_idx] if parms_list is not None else None,
+                limits=_CODEC_FILTER_LIMITS,
+                budget=budget,
+            )
+            if pre_res.data is None or pre_res.metadata["reason_codes"]:
+                return None
+            stage_in = pre_res.data
+        else:
+            stage_in = raw
+        eod_idx = stage_in.find(b">")
+        if eod_idx <= 0:
+            return None
+        trailing = stage_in[eod_idx + 1 :]
+        ok_ahx_trailer = 0 < len(trailing) <= 4096 and bool(_BENIGN_ASCIIHEX_FONT_TRAILER_RE.fullmatch(trailing))
+        if (
+            not ok_ahx_trailer
+            and codec_filter == "/FontFile3"
+            and str(stream.get("/Subtype") or "") in {"/Type1C", "/CIDFontType0C"}
+            and 0 < len(trailing) <= 12
+            and all(b in (9, 10, 11, 12, 13) or 32 <= b <= 126 for b in trailing)
+            and not any(tok in trailing for tok in (b"<", b"/", b"(", b")", b"_", b"obj", b"stream"))
+        ):
+            ok_ahx_trailer = True
+        if not ok_ahx_trailer:
+            return None
+        ahx_parms = parms_list[ahx_idx] if parms_list is not None else (all_parms if len(wrappers) == 1 else None)
+        mid_res = decode_filters(
+            stage_in[: eod_idx + 1],
+            [wrappers[ahx_idx]],
+            decode_parms=ahx_parms,
+            limits=_CODEC_FILTER_LIMITS,
+            budget=budget,
+        )
+        if mid_res.data is None or mid_res.metadata["reason_codes"]:
+            return None
+        if ahx_idx + 1 < len(wrappers):
+            post_res = decode_filters(
+                mid_res.data,
+                wrappers[ahx_idx + 1 :],
+                decode_parms=parms_list[ahx_idx + 1 :] if parms_list is not None else None,
+                limits=_CODEC_FILTER_LIMITS,
+                budget=budget,
+            )
+            if post_res.data is None or post_res.metadata["reason_codes"]:
+                return None
+            decoded = post_res.data
+        else:
+            decoded = mid_res.data
+    elif reasons == ["truncated_flate_stream"] and flate_no_predictor and len(raw) >= 6:
+        cmf, flg = raw[0], raw[1]
+        if (cmf & 0x0F) != 8 or (cmf >> 4) > 7 or (flg & 0x20) != 0 or ((cmf << 8) | flg) % 31 != 0:
+            return None
+        deflate_src = raw[2:]
+        raw_dec = zlib.decompressobj(-zlib.MAX_WBITS)
+        out = bytearray()
+        try:
+            for start in range(0, len(deflate_src), 16 * 1024):
+                chunk = deflate_src[start : start + 16 * 1024]
+                part = raw_dec.decompress(chunk, cap - len(out) + 1)
+                out.extend(part)
+                budget.remaining = max(0, budget.remaining - len(part))
+                if raw_dec.unconsumed_tail or len(out) > cap:
+                    return None
+                if raw_dec.eof:
+                    rem_trailer = raw_dec.unused_data + deflate_src[start + len(chunk) :]
+                    if not out or not (0 <= len(rem_trailer) < 4):
+                        return None
+                    cand_bytes = bytes(out)
+                    expected_adler = (zlib.adler32(cand_bytes) & 0xFFFFFFFF).to_bytes(4, "big")
+                    if rem_trailer != expected_adler[: len(rem_trailer)]:
+                        return None
+                    decoded = cand_bytes
+                    break
+            else:
+                tail = raw_dec.flush()
+                budget.remaining = max(0, budget.remaining - len(tail))
+                if out and len(out) + len(tail) <= cap:
+                    decoded = bytes(out) + tail
+                    sync_flush_only = True
+        except zlib.error:
+            return None
+
+    if not decoded:
+        return None
+    subtype = str(stream.get("/Subtype") or "")
+    sig = decoded[:4]
+    if codec_filter == "/FontFile":
+        lead = decoded.lstrip(b"\x00 \t\r\n")
+        if lead.startswith((b"%!PS-AdobeFont", b"%!FontType1", b"%!PS-Adobe-")):
+            if b"eexec" not in lead or (
+                b"currentdict" not in lead and b"/FontName" not in lead and b"/FontType" not in lead
+            ):
+                return None
+            if sync_flush_only and not lead.rstrip(b"\x00 \t\r\n\v\f").endswith(b"cleartomark"):
+                return None
+            decoded = lead
+        elif decoded.startswith(b"\x80\x01"):
+            trimmed_pfb = decoded.rstrip(b"\x00 \t\r\n")
+            if 0 < len(decoded) - len(trimmed_pfb) <= 64 and trimmed_pfb.endswith(b"\x80\x03"):
+                decoded = trimmed_pfb
+            try:
+                t1_info = inspect_type1(decoded)
+            except MediaIssue:
+                return None
+            if t1_info.get("reason_codes"):
+                return None
+        else:
+            return None
+    elif codec_filter == "/FontFile2":
+        if sig not in _SFNT_SIGNATURES:
+            return None
+        if _CRITICAL_FONT_REASONS.intersection(
+            _codec_reasons(
+                partial(inspect_font, inspect_table_data=False, measured_length=len(decoded)),
+                decoded,
+                include_unsupported=True,
+            )
+        ):
+            return None
+    elif codec_filter == "/FontFile3":
+        if subtype == "/OpenType":
+            if sig not in _SFNT_SIGNATURES:
+                return None
+            if _CRITICAL_FONT_REASONS.intersection(
+                _codec_reasons(
+                    partial(inspect_font, inspect_table_data=False, measured_length=len(decoded)),
+                    decoded,
+                    include_unsupported=True,
+                )
+            ):
+                return None
+        elif subtype in {"/Type1C", "/CIDFontType0C"}:
+            if not (len(decoded) > 4 and decoded[0] == 1 and decoded[2] == 4 and 1 <= decoded[3] <= 4):
+                return None
+            if _codec_reasons(inspect_cff, decoded, include_unsupported=True):
+                return None
+        elif sig in {b"wOFF", b"wOF2"}:
+            if _codec_reasons(
+                partial(inspect_woff, budget=DecodeBudget(_STATIC_BYTE_LIMIT), max_expansion_ratio=20),
+                decoded,
+                include_unsupported=True,
+            ):
+                return None
+        elif sig in _SFNT_SIGNATURES:
+            if _CRITICAL_FONT_REASONS.intersection(
+                _codec_reasons(
+                    partial(inspect_font, inspect_table_data=False, measured_length=len(decoded)),
+                    decoded,
+                    include_unsupported=True,
+                )
+            ):
+                return None
+        else:
+            return None
+    if _font_anomaly_reasons(decoded, codec_filter, subtype, measured_length=len(decoded)):
+        return None
+    return decoded
 
 
 def _inspect_icc_profile(body: bytes) -> list[str]:
@@ -572,6 +874,12 @@ def _inspect_pdf_codecs(
                 body, reasons = _bounded_stream_bytes(
                     stream, wrappers, budget, allow_flate_padding=codec == "ICC", raw=raw, limits=_CODEC_FILTER_LIMITS
                 )
+            if body is None and codec == "FONT" and reasons and budget.remaining > 0:
+                rec_body = _recover_benign_font_wrapper_stream(stream, raw, wrappers, codec_filter, reasons, budget)
+                if rec_body is not None:
+                    body = rec_body
+                    measured_len = len(rec_body)
+                    reasons = []
         except _Stopped as exc:
             body, reasons = None, [exc.code]
         except (pikepdf.PdfError, ValueError, TypeError, OverflowError):
@@ -680,34 +988,289 @@ def _inspect_pdf_codecs(
     return anomalies, clean_streams - failed_streams
 
 
-def _recover_hidden_evasion_tokens(data: bytes, base_tokens: dict[str, int]) -> tuple[dict[str, int], dict[str, Any]]:
-    audit = {
+_XREF_OBJ_HEADER_RE = re.compile(rb"(?:^|[\s()<>\[\]{}/%])\d+\s+\d+\s+obj\b")
+
+
+def _find_verified_stream_end(
+    pdf_bytes: bytes,
+    stream_hdr_end: int,
+    verified_embedded_endstream_blobs: list[bytes],
+) -> tuple[int, bool]:
+    n = len(pdf_bytes)
+    for blob in verified_embedded_endstream_blobs:
+        blen = len(blob)
+        pos = stream_hdr_end + blen
+        if pos > n or pdf_bytes[stream_hdr_end:pos] != blob:
+            continue
+        for eol_len in (2, 1, 0):
+            if eol_len == 2 and pdf_bytes[pos : pos + 2] != b"\r\n":
+                continue
+            if eol_len == 1 and pdf_bytes[pos : pos + 1] not in (b"\n", b"\r"):
+                continue
+            es_pos = pos + eol_len
+            if pdf_bytes[es_pos : es_pos + 9] == b"endstream" and (
+                es_pos + 9 == n or pdf_bytes[es_pos + 9] in _PDF_DELIM_BYTES
+            ):
+                return es_pos, True
+    return pdf_bytes.find(b"endstream", stream_hdr_end), False
+
+
+_PDF_NAME_ANY_HASH_RE = re.compile(rb"/([^\x00\s()<>\[\]{}/%]*#[^\x00\s()<>\[\]{}/%]*)")
+
+
+def _raw_fallback_hex_escaped_triggers(raw_bytes: bytes) -> set[str]:
+    hits: set[str] = set()
+    for match in _PDF_NAME.finditer(raw_bytes):
+        raw_name = match[0][1:]
+        if b"#" not in raw_name or any(b < 0x21 or b > 0x7E for b in raw_name):
+            continue
+        dec_name = _HEX_ESCAPE.sub(lambda m: bytes([int(m[1], 16)]), raw_name).decode("latin1")
+        if dec_name in _HEX_EVASION_TRIGGER_NAMES:
+            hits.add(dec_name)
+    return hits
+
+
+def _smuggled_span_hash_triggers(span_bytes: bytes) -> set[str]:
+    hits = _raw_fallback_hex_escaped_triggers(span_bytes)
+    for match in _PDF_NAME_ANY_HASH_RE.finditer(span_bytes):
+        raw_name = match.group(1)
+        if any(b < 0x21 or b > 0x7E for b in raw_name):
+            continue
+        if re.search(rb"#(?![0-9a-fA-F]{2})", raw_name):
+            stripped_hash = raw_name.replace(b"#", b"").decode("latin1")
+            if stripped_hash in _HEX_EVASION_TRIGGER_NAMES:
+                hits.add(stripped_hash)
+    return hits
+
+
+def _scan_syntax_hex_escaped_triggers(
+    pdf_bytes: bytes,
+    *,
+    expected_streams: int | None,
+    allow_streams: bool,
+    verified_embedded_endstream_blobs: list[bytes] | None = None,
+) -> tuple[set[str], bool, bool, bytes]:
+    found: set[str] = set()
+    complete = True
+    syntax_evasion = False
+    skipped_streams = 0
+    syntax_chunks: list[bytes] = []
+    chunk_start = 0
+    n = len(pdf_bytes)
+    i = 0
+    while i < n:
+        ch = pdf_bytes[i]
+        if ch == 0x25:  # '%' comment
+            j = i + 1
+            while j < n and pdf_bytes[j] not in (0x0A, 0x0D):
+                j += 1
+            c_span = pdf_bytes[i + 1 : j]
+            if b"#" in c_span and _XREF_OBJ_HEADER_RE.search(c_span):
+                smug_hits = _smuggled_span_hash_triggers(c_span)
+                if smug_hits:
+                    found.update(smug_hits)
+                    complete = False
+                    syntax_evasion = True
+            i = j + 1
+        elif ch == 0x28:  # '(' balanced literal string
+            lit_start = i + 1
+            depth = 1
+            i += 1
+            while i < n and depth > 0:
+                b = pdf_bytes[i]
+                if b == 0x5C:
+                    i += 2
+                    continue
+                if b == 0x28:
+                    depth += 1
+                elif b == 0x29:
+                    depth -= 1
+                i += 1
+            l_span = pdf_bytes[lit_start : max(lit_start, i - 1)]
+            if depth != 0:
+                if b"#" in pdf_bytes:
+                    complete = False
+                smug_hits = (
+                    _smuggled_span_hash_triggers(l_span)
+                    if _XREF_OBJ_HEADER_RE.search(l_span)
+                    else _raw_fallback_hex_escaped_triggers(l_span)
+                )
+                if smug_hits:
+                    found.update(smug_hits)
+                    syntax_evasion = True
+            elif b"#" in l_span and _XREF_OBJ_HEADER_RE.search(l_span):
+                smug_hits = _smuggled_span_hash_triggers(l_span)
+                if smug_hits:
+                    found.update(smug_hits)
+                    complete = False
+                    syntax_evasion = True
+        elif ch == 0x3C:  # '<' hex string or '<<' dict start
+            if i + 1 < n and pdf_bytes[i + 1] == 0x3C:
+                i += 2
+                continue
+            j = pdf_bytes.find(b">", i + 1)
+            if j == -1:
+                if b"#" in pdf_bytes:
+                    complete = False
+                tail_span = pdf_bytes[i + 1 :]
+                smug_hits = (
+                    _smuggled_span_hash_triggers(tail_span)
+                    if _XREF_OBJ_HEADER_RE.search(tail_span)
+                    else _raw_fallback_hex_escaped_triggers(tail_span)
+                )
+                if smug_hits:
+                    found.update(smug_hits)
+                    syntax_evasion = True
+                break
+            h_span = pdf_bytes[i + 1 : j]
+            if b"#" in h_span and _XREF_OBJ_HEADER_RE.search(h_span):
+                smug_hits = _smuggled_span_hash_triggers(h_span)
+                if smug_hits:
+                    found.update(smug_hits)
+                    complete = False
+                    syntax_evasion = True
+            i = j + 1
+        elif ch == 0x3E and i + 1 < n and pdf_bytes[i + 1] == 0x3E:
+            i += 2
+        elif (
+            ch == 0x73
+            and pdf_bytes[i : i + 6] == b"stream"
+            and (i == 0 or pdf_bytes[i - 1] in _PDF_DELIM_BYTES)
+            and i + 6 < n
+            and pdf_bytes[i + 6] in (0x0A, 0x0D, 0x20, 0x09)
+        ):
+            k = i + 6
+            while k < n and pdf_bytes[k] in (0x20, 0x09):
+                k += 1
+            if k >= n or pdf_bytes[k] not in (0x0A, 0x0D):
+                i += 6
+                continue
+            if not allow_streams:
+                complete = False
+                syntax_evasion = True
+                i = k + 1
+                continue
+            stream_hdr_end = k + (2 if pdf_bytes[k : k + 2] == b"\r\n" else 1)
+            if verified_embedded_endstream_blobs:
+                end_s, matched_verified_blob = _find_verified_stream_end(
+                    pdf_bytes, stream_hdr_end, verified_embedded_endstream_blobs
+                )
+            else:
+                end_s, matched_verified_blob = pdf_bytes.find(b"endstream", stream_hdr_end), False
+            if end_s == -1:
+                if b"#" in pdf_bytes:
+                    complete = False
+                tail_s = pdf_bytes[stream_hdr_end:]
+                smug_hits = (
+                    _smuggled_span_hash_triggers(tail_s)
+                    if _XREF_OBJ_HEADER_RE.search(tail_s)
+                    else _raw_fallback_hex_escaped_triggers(tail_s)
+                )
+                if smug_hits:
+                    found.update(smug_hits)
+                    syntax_evasion = True
+                break
+            s_span = pdf_bytes[stream_hdr_end:end_s]
+            if not matched_verified_blob and b"#" in s_span and _XREF_OBJ_HEADER_RE.search(s_span):
+                smug_hits = _smuggled_span_hash_triggers(s_span)
+                if smug_hits:
+                    found.update(smug_hits)
+                    complete = False
+                    syntax_evasion = True
+            syntax_chunks.append(pdf_bytes[chunk_start : i + 6])
+            skipped_streams += 1
+            i = end_s + 9
+            chunk_start = end_s
+        elif ch == 0x2F:  # '/' PDF Name
+            j = i + 1
+            while j < n and pdf_bytes[j] not in _PDF_DELIM_BYTES:
+                j += 1
+            raw_name = pdf_bytes[i + 1 : j]
+            i = j
+            if b"#" in raw_name:
+                dec_name = _HEX_ESCAPE.sub(lambda m: bytes([int(m[1], 16)]), raw_name).decode("latin1")
+                if dec_name in _HEX_EVASION_TRIGGER_NAMES:
+                    found.add(dec_name)
+                elif re.search(rb"#(?![0-9a-fA-F]{2})", raw_name):
+                    stripped_hash = raw_name.replace(b"#", b"").decode("latin1")
+                    if stripped_hash in _HEX_EVASION_TRIGGER_NAMES:
+                        complete = False
+                        syntax_evasion = True
+        else:
+            i += 1
+    syntax_chunks.append(pdf_bytes[chunk_start:])
+    if allow_streams and b"#" in pdf_bytes:
+        if expected_streams is None or skipped_streams != expected_streams:
+            complete = False
+    return found, complete, syntax_evasion, b" ".join(syntax_chunks)
+
+
+def _recover_hidden_evasion_tokens(
+    data: bytes,
+    base_tokens: dict[str, int],
+    *,
+    password: str | None = None,
+) -> tuple[dict[str, int], dict[str, Any]]:
+    audit: dict[str, Any] = {
         "hex_escaped_names_decoded": 0,
+        "hex_escaped_triggers": [],
+        "hex_escaped_inspection_complete": True,
+        "hex_escaped_syntax_evasion": False,
+        "password_locked_detected": False,
         "objstm_streams_unpacked": 0,
         "objstm_decoded_bytes": 0,
         "objstm_unpack_complete": True,
         "recovered_hidden_triggers": [],
     }
     has_objstm = b"/ObjStm" in data
-    if not has_objstm and not _PDF_NAME.search(data):
-        return base_tokens, audit
-    normalized, audit["hex_escaped_names_decoded"] = normalize_pdf_hex_names(data)
-    counts = _scan_scanner_raw_tokens(normalized)
-    if has_objstm or b"/ObjStm" in normalized:
-        budget = DecodeBudget(_STATIC_BYTE_LIMIT)
-        try:
-            with pikepdf.open(io.BytesIO(data)) as pdf:
+    need_objstm = has_objstm or (b"#" in data and b"/ObjStm" in normalize_pdf_hex_names(data)[0])
+    escaped_triggers: set[str] = set()
+    unpacked_delta: Counter[str] = Counter()
+    objstm_decoded_names = 0
+    expected_streams: int | None = 0
+    outer_streams_valid = True
+    verified_endstream_blobs: list[bytes] = []
+    locked_pdf = False
+    budget = DecodeBudget(_STATIC_BYTE_LIMIT)
+    try:
+        with pikepdf.open(io.BytesIO(data), password=password or "") as pdf:
+            if len(pdf.objects) > _CODEC_OBJECT_LIMIT:
+                outer_streams_valid = False
+                if need_objstm:
+                    audit["objstm_unpack_complete"] = False
+            else:
                 attempted = 0
+                stream_byte_budget = max(len(data) * 2, 128 * 1024 * 1024)
                 for obj in pdf.objects:
-                    if not isinstance(obj, pikepdf.Stream) or obj.get("/Type") != pikepdf.Name.ObjStm:
+                    if not isinstance(obj, pikepdf.Stream):
+                        continue
+                    expected_streams = (expected_streams or 0) + 1
+                    raw_obj: bytes | None = None
+                    if outer_streams_valid or need_objstm:
+                        try:
+                            raw_obj = obj.read_raw_bytes()
+                        except (pikepdf.PdfError, ValueError, TypeError):
+                            outer_streams_valid = False
+                        else:
+                            if outer_streams_valid:
+                                stream_byte_budget -= len(raw_obj)
+                                if stream_byte_budget < 0:
+                                    outer_streams_valid = False
+                                elif not pdf.is_encrypted and b"endstream" in raw_obj:
+                                    if len(verified_endstream_blobs) < 64 and len(raw_obj) <= 16 * 1024 * 1024:
+                                        verified_endstream_blobs.append(raw_obj)
+                                    else:
+                                        outer_streams_valid = False
+                    if not need_objstm or obj.get("/Type") != pikepdf.Name.ObjStm:
                         continue
                     attempted += 1
-                    if attempted > 64 or not budget.remaining:
+                    if attempted > 256 or not budget.remaining:
                         audit["objstm_unpack_complete"] = False
-                        break
+                        continue
                     filters = _stream_filters(obj.get("/Filter"))
                     try:
-                        raw_obj = obj.read_raw_bytes()
+                        if raw_obj is None:
+                            raw_obj = obj.read_raw_bytes()
                         body, _ = _bounded_stream_bytes(obj, filters, budget, raw=raw_obj)
                     except (pikepdf.PdfError, ValueError, TypeError):
                         audit["objstm_unpack_complete"] = False
@@ -717,18 +1280,87 @@ def _recover_hidden_evasion_tokens(data: bytes, base_tokens: dict[str, int]) -> 
                         continue
                     audit["objstm_streams_unpacked"] += 1
                     audit["objstm_decoded_bytes"] += len(body)
-                    norm_raw, _ = normalize_pdf_hex_names(raw_obj)
-                    already = _scan_scanner_raw_tokens(norm_raw)
-                    body, decoded = normalize_pdf_hex_names(body)
-                    audit["hex_escaped_names_decoded"] += decoded
-                    unpacked = _scan_scanner_raw_tokens(body)
+                    obj_hits, obj_ok, obj_evasion, _ = _scan_syntax_hex_escaped_triggers(
+                        body, expected_streams=0, allow_streams=False
+                    )
+                    escaped_triggers.update(obj_hits)
+                    if not obj_ok:
+                        audit["hex_escaped_inspection_complete"] = False
+                        if obj_evasion:
+                            audit["hex_escaped_syntax_evasion"] = True
+                        escaped_triggers.update(_raw_fallback_hex_escaped_triggers(body))
+                    already = _scan_scanner_raw_tokens(b"") if pdf.is_encrypted else _scan_scanner_raw_tokens(raw_obj)
+                    body_norm, decoded = normalize_pdf_hex_names(body)
+                    objstm_decoded_names += decoded
+                    unpacked = _scan_scanner_raw_tokens(body_norm)
                     for key in _RECOVERABLE_TOKENS:
-                        counts[key] = max(0, counts[key] + unpacked[key] - already[key])
-        except pikepdf.PdfError:
+                        unpacked_delta[key] += max(0, unpacked[key] - already[key])
+    except pikepdf.PasswordError:
+        locked_pdf = True
+        audit["password_locked_detected"] = True
+        outer_streams_valid = False
+        if need_objstm:
             audit["objstm_unpack_complete"] = False
+    except (pikepdf.PdfError, ValueError, TypeError, OverflowError):
+        outer_streams_valid = False
+        if need_objstm:
+            audit["objstm_unpack_complete"] = False
+
+    counts = base_tokens.copy()
+    if locked_pdf:
+        audit["hex_escaped_inspection_complete"] = False
+    else:
+        outer_hits, outer_ok, outer_evasion, outer_syntax_bytes = _scan_syntax_hex_escaped_triggers(
+            data,
+            expected_streams=expected_streams if outer_streams_valid else None,
+            allow_streams=True,
+            verified_embedded_endstream_blobs=verified_endstream_blobs if outer_streams_valid else None,
+        )
+        escaped_triggers.update(outer_hits)
+        if outer_evasion:
+            audit["hex_escaped_syntax_evasion"] = True
+        raw_outer_counts = _scan_scanner_raw_tokens(outer_syntax_bytes)
+        norm_outer, outer_decoded = normalize_pdf_hex_names(outer_syntax_bytes)
+        norm_outer_counts = _scan_scanner_raw_tokens(norm_outer)
+        if outer_streams_valid and outer_ok:
+            audit["hex_escaped_names_decoded"] = outer_decoded + objstm_decoded_names
+            for key in _RECOVERABLE_TOKENS:
+                counts[key] = (
+                    base_tokens.get(key, 0)
+                    + max(0, norm_outer_counts[key] - raw_outer_counts[key])
+                    + unpacked_delta[key]
+                )
+            if not audit["objstm_unpack_complete"]:
+                audit["hex_escaped_inspection_complete"] = False
+        elif audit["hex_escaped_syntax_evasion"]:
+            audit["hex_escaped_inspection_complete"] = False
+            fb_hits = _raw_fallback_hex_escaped_triggers(data)
+            escaped_triggers.update(fb_hits)
+            audit["hex_escaped_raw_fallback_hits"] = sorted(fb_hits)
+            audit["hex_escaped_names_decoded"] = outer_decoded + objstm_decoded_names
+            for key in _RECOVERABLE_TOKENS:
+                counts[key] = (
+                    base_tokens.get(key, 0)
+                    + max(0, norm_outer_counts[key] - raw_outer_counts[key])
+                    + unpacked_delta[key]
+                )
+        else:
+            audit["hex_escaped_inspection_complete"] = False
+            fb_hits = _raw_fallback_hex_escaped_triggers(data)
+            escaped_triggers.update(fb_hits)
+            audit["hex_escaped_raw_fallback_hits"] = sorted(fb_hits)
+            audit["hex_escaped_names_decoded"] = outer_decoded + objstm_decoded_names
+            for key in _RECOVERABLE_TOKENS:
+                counts[key] = (
+                    base_tokens.get(key, 0)
+                    + max(0, norm_outer_counts[key] - raw_outer_counts[key])
+                    + unpacked_delta[key]
+                )
+
+    audit["hex_escaped_triggers"] = sorted(escaped_triggers)
     merged = base_tokens.copy()
     for key in sorted(_RECOVERABLE_TOKENS):
-        if counts[key] > base_tokens.get(key, 0):
+        if counts.get(key, 0) > base_tokens.get(key, 0):
             merged[key] = counts[key]
             audit["recovered_hidden_triggers"].append(key)
     return merged, audit
@@ -989,12 +1621,58 @@ def _uri_evidence(
         "evidence_id": evidence_id,
         "invoker": invoker,
         "source": source,
+        "sources": [source],
         "page_index": page_index,
         "rect_area": rect_area,
         "page_area": page_area,
         "is_suspicious": suspicious,
         "reasons": reasons,
     }
+
+
+def _merge_or_append_uri_evidence(
+    uris: list[dict[str, Any]],
+    candidate: dict[str, Any] | None,
+    *,
+    cap: int = 256,
+) -> tuple[dict[str, Any] | None, bool]:
+    if candidate is None:
+        return None, False
+    target_uri = candidate["uri"]
+    target_pkey = str(candidate.get("provenance_key") or uri_provenance_key(target_uri))
+    candidate["provenance_key"] = target_pkey
+    for existing in uris:
+        ex_uri = str(existing.get("uri") or "")
+        ex_pkey = str(existing.get("provenance_key") or uri_provenance_key(ex_uri))
+        if ex_uri == target_uri or (target_pkey and ex_pkey == target_pkey):
+            prev_sources = set(existing.get("sources") or (existing.get("source", "pdf_action"),))
+            cand_sources = set(candidate.get("sources") or (candidate.get("source", "pdf_action"),))
+            merged_sources = sorted(prev_sources | cand_sources)
+            existing["sources"] = merged_sources
+            existing["provenance_key"] = ex_pkey or target_pkey
+            cand_src = str(candidate.get("source") or "pdf_action")
+            prev_src = str(existing.get("source") or "pdf_action")
+            if uri_source_priority(cand_src) > uri_source_priority(prev_src):
+                existing["source"] = cand_src
+                existing["invoker"] = candidate.get("invoker", existing.get("invoker"))
+                if not existing.get("evidence_id"):
+                    existing["evidence_id"] = candidate.get("evidence_id")
+            if float(candidate.get("rect_area") or 0.0) > float(existing.get("rect_area") or 0.0):
+                existing["rect_area"] = candidate["rect_area"]
+                existing["page_area"] = candidate.get("page_area", existing.get("page_area", 0.0))
+                existing["page_index"] = candidate.get("page_index")
+            elif existing.get("page_index") is None and candidate.get("page_index") is not None:
+                existing["page_index"] = candidate["page_index"]
+            if candidate.get("is_suspicious"):
+                existing["is_suspicious"] = True
+                existing["reasons"] = list(dict.fromkeys([*existing.get("reasons", ()), *candidate.get("reasons", ())]))
+            return existing, False
+    if len(uris) >= cap:
+        return None, True
+    if "sources" not in candidate:
+        candidate["sources"] = [str(candidate.get("source") or "pdf_action")]
+    uris.append(candidate)
+    return candidate, False
 
 
 _PDF_TEXT_BLOCK_RE = re.compile(rb"(?:^|[\s\)\]>])(?:BT|ET|Tj|TJ)(?:$|[\s\(\[/<])")
@@ -1229,8 +1907,25 @@ def _analyze_phishing(
     pages_count: int,
     records: list[dict[str, Any]],
     qr_analysis: dict[str, Any],
+    *,
+    prose_coverage_complete: bool = False,
 ) -> dict[str, Any]:
     qr_uris = qr_analysis["decoded_uris"]
+    qr_prov_keys: set[str] = set()
+    for raw_qr in qr_uris:
+        canon = canonicalize_extracted_uri(str(raw_qr))
+        if canon is not None:
+            pkey = uri_provenance_key(canon[0])
+            if pkey:
+                qr_prov_keys.add(pkey)
+    if qr_prov_keys:
+        for item in uris:
+            if uri_provenance_key(str(item.get("uri") or "")) in qr_prov_keys:
+                srcs = set(item.get("sources") or (item.get("source", "pdf_action"),))
+                srcs.add("qr_image")
+                item["sources"] = sorted(srcs)
+                if uri_source_priority("qr_image") > uri_source_priority(str(item.get("source") or "pdf_action")):
+                    item["source"] = "qr_image"
     overlay_pages = {item["page_index"] for item in uris if item["rect_area"] >= IMAGE_LURE_MIN_AREA}
     texts = {}
     has_lure_eligible_uri = any(
@@ -1242,32 +1937,39 @@ def _analyze_phishing(
         )
     phrases, corroborated = lure_phrases_for_pages(texts)
     image_only_lure = False
-    if corroborated or overlay_pages and texts:
-        records_by_id = {record["evidence_id"]: record for record in records}
-        for item in uris:
-            suspicious, reasons = is_suspicious_uri(item["uri"], lure_phrases=corroborated)
-            index = item["page_index"]
-            visual_lure = None
-            if reader is not None and index in texts and item["rect_area"] >= IMAGE_LURE_MIN_AREA:
-                try:
-                    visual_lure = visual_lure_kind(
-                        reader.pages[index],
-                        texts[index],
-                        pages_count=pages_count,
-                        page_area=item["page_area"],
-                        rect_area=item["rect_area"],
-                        uri=item["uri"],
-                    )
-                except (pypdf.errors.PyPdfError, ValueError, TypeError):
-                    pass
-            if visual_lure:
-                reasons.append("large_overlay_visual_lure" if visual_lure == "overlay" else "image_only_visual_lure")
-                suspicious = image_only_lure = True
-            if suspicious:
-                item.update(is_suspicious=True, reasons=list(dict.fromkeys([*item["reasons"], *reasons])))
-                record = records_by_id.get(item["evidence_id"])
-                if record is not None and record["action_role"] != "remote_goto":
-                    record.update(is_threat_trigger=True, action_role="suspicious_uri")
+    records_by_id = {record["evidence_id"]: record for record in records}
+    for item in uris:
+        item_sources = set(item.get("sources") or (item.get("source", "pdf_action"),))
+        prose_only = prose_coverage_complete and item_sources == {"flate_text_stream"}
+        suspicious, reasons = is_suspicious_uri(
+            item["uri"],
+            lure_phrases=corroborated,
+            prose_only_verified=prose_only,
+        )
+        index = item["page_index"]
+        visual_lure = None
+        if reader is not None and index in texts and item["rect_area"] >= IMAGE_LURE_MIN_AREA:
+            try:
+                visual_lure = visual_lure_kind(
+                    reader.pages[index],
+                    texts[index],
+                    pages_count=pages_count,
+                    page_area=item["page_area"],
+                    rect_area=item["rect_area"],
+                    uri=item["uri"],
+                )
+            except (pypdf.errors.PyPdfError, ValueError, TypeError):
+                pass
+        if visual_lure:
+            reasons.append("large_overlay_visual_lure" if visual_lure == "overlay" else "image_only_visual_lure")
+            suspicious = image_only_lure = True
+        if prose_only and not visual_lure:
+            item.update(is_suspicious=suspicious, reasons=reasons)
+        elif suspicious:
+            item.update(is_suspicious=True, reasons=list(dict.fromkeys([*item["reasons"], *reasons])))
+            record = records_by_id.get(item["evidence_id"])
+            if record is not None and record["action_role"] != "remote_goto":
+                record.update(is_threat_trigger=True, action_role="suspicious_uri")
     suspicious = [item for item in uris if item["is_suspicious"]]
     for index, uri in enumerate(qr_uris):
         uri_pages = (qr_analysis.get("uri_pages") or {}).get(uri) or []
@@ -1440,12 +2142,19 @@ def _container_size(value: Any) -> int:
 _PDF_DELIM_BYTES = frozenset(b" \t\r\n\x00\x0c()<>[]{}/%")
 
 
-def _non_stream_literal_delimiters(raw_pdf_bytes: bytes, expected_streams: int) -> dict[str, int] | None:
+def _non_stream_literal_delimiters(
+    raw_pdf_bytes: bytes,
+    expected_streams: int,
+    *,
+    allow_incremental_xmp: bool = False,
+) -> tuple[dict[str, int], dict[str, int]] | None:
     n = len(raw_pdf_bytes)
     i = 0
     obj_hits = 0
     stream_hits = 0
     skipped_streams = 0
+    has_smuggled_stream_obj = False
+    xmp_totals: Counter[str] = Counter()
     while i < n:
         ch = raw_pdf_bytes[i]
         if ch == 0x25:  # '%' comment — single forward scan to CR or LF
@@ -1492,6 +2201,16 @@ def _non_stream_literal_delimiters(raw_pdf_bytes: bytes, expected_streams: int) 
             if k >= n or raw_pdf_bytes[k] not in (0x0A, 0x0D):
                 i += 6
                 continue
+            lookback = raw_pdf_bytes[max(0, i - 2048) : i]
+            obj_matches = list(_XREF_OBJ_HEADER_RE.finditer(lookback))
+            if not obj_matches:
+                has_smuggled_stream_obj = True
+                curr_hdr = b""
+            else:
+                curr_hdr = lookback[obj_matches[-1].end() :]
+                if b"endobj" in curr_hdr or b"endstream" in curr_hdr or b"<<" not in curr_hdr or b">>" not in curr_hdr:
+                    has_smuggled_stream_obj = True
+                    curr_hdr = b""
             if raw_pdf_bytes[k : k + 2] == b"\r\n":
                 k += 2
             else:
@@ -1499,23 +2218,47 @@ def _non_stream_literal_delimiters(raw_pdf_bytes: bytes, expected_streams: int) 
             end_s = raw_pdf_bytes.find(b"endstream", k)
             if end_s == -1:
                 return None
+            s_body = raw_pdf_bytes[k:end_s]
+            s_lead = s_body[:128].lstrip(b" \t\r\n\xef\xbb\xbf")
+            if b"endobj" in s_body or _XREF_OBJ_HEADER_RE.search(s_body):
+                has_smuggled_stream_obj = True
+            elif (
+                allow_incremental_xmp
+                and bool(curr_hdr)
+                and b"/Metadata" in curr_hdr
+                and b"/XML" in curr_hdr
+                and b"/Filter" not in curr_hdr
+                and b"/ObjStm" not in curr_hdr
+                and b"/JS" not in curr_hdr
+                and b"/XFA" not in curr_hdr
+                and s_lead.startswith((b"<?xpacket", b"<x:xmpmeta"))
+                and b"</x:xmpmeta>" in s_body
+                and len(s_body) <= 2 * 1024 * 1024
+            ):
+                xmp_scan = _scan_scanner_raw_tokens(s_body)
+                for tok in _AUDITED_STREAM_TOKENS:
+                    if xmp_scan[tok]:
+                        xmp_totals[tok] += xmp_scan[tok]
             skipped_streams += 1
             i = end_s + 9
         else:
             i += 1
-    if skipped_streams != expected_streams:
-        return None
-    return {"obj": obj_hits, "stream": stream_hits}
+    if skipped_streams == expected_streams:
+        return {"obj": obj_hits, "stream": stream_hits}, {}
+    if skipped_streams > expected_streams and not has_smuggled_stream_obj and raw_pdf_bytes.count(b"startxref") >= 2:
+        return {"obj": obj_hits, "stream": stream_hits}, dict(xmp_totals)
+    return None
 
 
 def _stream_interior_tokens(
     pdf: pikepdf.Pdf, raw_tokens: dict[str, int], byte_limit: int, raw_pdf_bytes: bytes | None = None
 ) -> dict[str, int]:
     objects = pdf.objects
-    if pdf.is_encrypted or len(objects) > _CODEC_OBJECT_LIMIT:
+    if pdf.is_encrypted or len(objects) > _ACTION_CONTAINER_LIMIT:
         return {}
     streams = []
     excluded = set()
+    js_or_xfa_excluded = False
     pending = [obj for obj in objects if isinstance(obj, _PDF_CONTAINERS)]
     for _ in range(_ACTION_CONTAINER_LIMIT):
         if not pending:
@@ -1534,37 +2277,61 @@ def _stream_interior_tokens(
                 body = value.get(key)
                 if isinstance(body, pikepdf.Stream):
                     excluded.add(body.objgen)
+                    js_or_xfa_excluded = True
                 elif key == "/XFA" and isinstance(body, pikepdf.Array):
                     if len(body) > _ACTION_CONTAINER_LIMIT:
                         return {}
                     excluded.update(item.objgen for item in body if isinstance(item, pikepdf.Stream))
+                    js_or_xfa_excluded = True
             children = value.values()
         pending.extend(child for child in children if isinstance(child, _PDF_CONTAINERS) and not child.is_indirect)
     if pending:
         return {}
 
     counts: dict[str, int] = {}
+    live_xmp_counts: Counter[str] = Counter()
     max_stream = _CODEC_FILTER_LIMITS.max_input_bytes
+    rem_budget = min(max(byte_limit * 2, 16 * 1024 * 1024), 64 * 1024 * 1024)
     for stream in streams:
         if not 0 <= int(stream.get("/Length") or 0) <= max_stream:
             return {}
         raw = stream.read_raw_bytes()
-        byte_limit -= len(raw)
-        if byte_limit < 0 or len(raw) > max_stream or b"endstream" in raw or b"endobj" in raw:
+        rem_budget -= len(raw)
+        if rem_budget < 0 or len(raw) > max_stream or b"endstream" in raw or b"endobj" in raw:
             return {}
         if stream.objgen in excluded:
+            if stream.get("/Type") == pikepdf.Name.Metadata or raw[:128].lstrip(b" \t\r\n\xef\xbb\xbf").startswith(
+                (b"<?xpacket", b"<x:xmpmeta")
+            ):
+                js_or_xfa_excluded = True
             continue
         interior = _scan_scanner_raw_tokens(raw)
+        is_uncomp_xmp = (
+            stream.get("/Type") == pikepdf.Name.Metadata
+            and stream.get("/Subtype") == pikepdf.Name.XML
+            and stream.get("/Filter") is None
+            and raw[:128].lstrip(b" \t\r\n\xef\xbb\xbf").startswith((b"<?xpacket", b"<x:xmpmeta"))
+            and b"</x:xmpmeta>" in raw
+        )
         for token in _AUDITED_STREAM_TOKENS:
             if interior[token] and raw_tokens.get(token, 0):
                 counts[token] = min(raw_tokens[token], counts.get(token, 0) + interior[token])
+                if is_uncomp_xmp:
+                    live_xmp_counts[token] += interior[token]
     if raw_pdf_bytes is not None:
-        lit_counts = _non_stream_literal_delimiters(raw_pdf_bytes, len(streams))
-        if lit_counts is None:
+        delim_res = _non_stream_literal_delimiters(
+            raw_pdf_bytes, len(streams), allow_incremental_xmp=not js_or_xfa_excluded
+        )
+        if delim_res is None:
             return {}
+        lit_counts, xmp_totals = delim_res
         for token, extra in lit_counts.items():
             if extra and raw_tokens.get(token, 0):
                 counts[token] = min(raw_tokens[token], counts.get(token, 0) + extra)
+        for token, total_xmp in xmp_totals.items():
+            superseded_xmp = max(0, total_xmp - live_xmp_counts[token])
+            if superseded_xmp and raw_tokens.get(token, 0):
+                counts[token] = min(raw_tokens[token], counts.get(token, 0) + superseded_xmp)
     return counts
 
 
@@ -1605,6 +2372,875 @@ def _is_inactive_acroform(acroform: Any) -> bool:
     return not pending
 
 
+_PASSIVE_XML_SVG_TAGS = frozenset(
+    {
+        "svg",
+        "g",
+        "defs",
+        "symbol",
+        "title",
+        "desc",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "marker",
+        "clippath",
+        "lineargradient",
+        "radialgradient",
+        "stop",
+        "use",
+    }
+)
+_DISALLOWED_XML_TAGS = frozenset(
+    {
+        "html",
+        "script",
+        "foreignobject",
+        "style",
+        "iframe",
+        "object",
+        "embed",
+        "applet",
+        "hta",
+        "animate",
+        "animatemotion",
+        "animatetransform",
+        "animatecolor",
+        "image",
+        "feimage",
+        "stylesheet",
+        "transform",
+        "include",
+        "import",
+    }
+)
+_DISALLOWED_XML_NS_SUBSTRINGS = (
+    "http://www.xfa.org/schema/",
+    "http://www.w3.org/1999/xsl/transform",
+    "http://exslt.org",
+    "http://xml.apache.org/xalan",
+    "urn:schemas-microsoft-com:xslt",
+)
+_XML_BAD_ATTR_SCHEME_RE = re.compile(r"\b(?:javascript|vbscript|data|file|smb|mhtml|jar)\s*:", re.IGNORECASE)
+_XML_CSS_URL_FUNC_RE = re.compile(
+    r"""url\(\s*(?:'([^'()\\]*)'|"([^"()\\]*)"|([^'"()\\\s]+))\s*\)""",
+    re.IGNORECASE,
+)
+_XML_PSEUDO_ATTRS_FULL_RE = re.compile(
+    r"""\A\s*(?:[A-Za-z_:][A-Za-z0-9_.:-]*\s*=\s*(?:"[^"<>&\\]*"|'[^'<>&\\']*')\s*)+\Z""",
+    re.DOTALL,
+)
+_XML_PSEUDO_ATTR_PAIR_RE = re.compile(
+    r"""([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"<>&\\]*)"|'([^'<>&\\']*)')""",
+    re.DOTALL,
+)
+_REL_XML_SCHEMA_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:rnc|rng|xsd|sch)\Z", re.IGNORECASE)
+
+
+def _is_valid_xml_pi(target: str, body: str) -> bool:
+    if not target or not target.isascii():
+        return False
+    t_low = target.lower()
+    if t_low not in {"rfc", "xml-model"}:
+        return False
+    b_str = body or ""
+    if _XML_BAD_ATTR_SCHEME_RE.search(b_str) or "\\" in b_str or "%5c" in b_str.lower():
+        return False
+    if t_low == "xml-model":
+        if not _XML_PSEUDO_ATTRS_FULL_RE.fullmatch(b_str):
+            return False
+        pairs = [
+            (m.group(1).lower(), m.group(2) if m.group(2) is not None else m.group(3))
+            for m in _XML_PSEUDO_ATTR_PAIR_RE.finditer(b_str)
+        ]
+        seen_keys = [k for k, _ in pairs]
+        if len(seen_keys) != len(set(seen_keys)):
+            return False
+        hrefs = [v for k, v in pairs if k == "href"]
+        if len(hrefs) != 1:
+            return False
+        h = hrefs[0].strip()
+        if not _REL_XML_SCHEMA_RE.fullmatch(h):
+            if "\\" in h or "%5c" in h.lower() or "&" in h or h.startswith("//"):
+                return False
+            try:
+                parts = urlsplit(h)
+                host = (parts.hostname or "").lower().rstrip(".")
+            except ValueError:
+                return False
+            if (
+                parts.scheme != "https"
+                or "@" in parts.netloc
+                or "\\" in parts.netloc
+                or parts.query != ""
+                or not any(host == d or host.endswith(f".{d}") for d in ("ietf.org", "rfc-editor.org", "w3.org"))
+            ):
+                return False
+    return True
+
+
+def _validate_passive_xml_tree(el: ET.Element, *, in_svg: bool, counter: list[int]) -> bool:
+    counter[0] += 1
+    if counter[0] > 250_000 or callable(el.tag):
+        return False
+    tag_str = str(el.tag)
+    tag_low = tag_str.lower()
+    if any(ns in tag_low for ns in _DISALLOWED_XML_NS_SUBSTRINGS):
+        return False
+    local_tag = tag_str.rsplit("}", 1)[-1].lower()
+    if local_tag in _DISALLOWED_XML_TAGS or local_tag.startswith("animate"):
+        return False
+    now_svg = in_svg or local_tag == "svg" or "{http://www.w3.org/2000/svg}" in tag_low
+    if now_svg and local_tag not in _PASSIVE_XML_SVG_TAGS:
+        return False
+    for attr_k, attr_v in el.attrib.items():
+        ak_str = str(attr_k)
+        av_str = str(attr_v)
+        ak_low = ak_str.lower()
+        av_low = av_str.lower()
+        if any(ns in ak_low or ns in av_low for ns in _DISALLOWED_XML_NS_SUBSTRINGS):
+            return False
+        local_attr = ak_str.rsplit("}", 1)[-1].lower()
+        av_strip = av_str.strip()
+        is_ref_attr = local_attr in {
+            "href",
+            "src",
+            "action",
+            "data",
+            "codebase",
+            "schemalocation",
+            "nonamespaceschemalocation",
+            "base",
+            "cite",
+            "formaction",
+            "manifest",
+            "poster",
+        }
+        if (
+            local_attr.startswith("on")
+            or _XML_BAD_ATTR_SCHEME_RE.search(av_str)
+            or av_strip.startswith("//")
+            or av_low.startswith("%2f%2f")
+            or (local_attr != "alttext" and (av_strip.startswith("\\\\") or av_low.startswith("%5c%5c")))
+        ):
+            return False
+        if is_ref_attr and (
+            _XML_BAD_ATTR_SCHEME_RE.search(av_str)
+            or av_strip.startswith(("\\\\", "//"))
+            or av_low.startswith(("%5c%5c", "%2f%2f"))
+            or "\\" in av_strip
+            or "%5c" in av_low
+        ):
+            return False
+        if now_svg and local_attr == "href":
+            if not av_strip.startswith("#") or ":" in av_strip or any(ch.isspace() for ch in av_strip):
+                return False
+        if local_attr == "style" or (now_svg and local_attr != "alttext"):
+            if (
+                "\\" in av_str
+                or "%5c" in av_low
+                or "/*" in av_str
+                or any(
+                    tok in av_low
+                    for tok in (
+                        "@import",
+                        "image-set",
+                        "expression",
+                        "-moz-binding",
+                        "behavior:",
+                        "http:",
+                        "https:",
+                        "ftp:",
+                    )
+                )
+            ):
+                return False
+        if "url(" in av_low and local_attr != "alttext":
+            url_matches = _XML_CSS_URL_FUNC_RE.findall(av_str)
+            if av_low.count("url(") != len(url_matches):
+                return False
+            for q1, q2, bare_u in url_matches:
+                ref_s = (q1 or q2 or bare_u).strip()
+                if (
+                    not ref_s.startswith("#")
+                    or len(ref_s) <= 1
+                    or ref_s.count("#") != 1
+                    or ":" in ref_s
+                    or "/" in ref_s
+                    or "\\" in ref_s
+                    or any(ch.isspace() for ch in ref_s)
+                ):
+                    return False
+    for child in el:
+        if not _validate_passive_xml_tree(child, in_svg=now_svg, counter=counter):
+            return False
+    return True
+
+
+_DISALLOWED_EPS_OP_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:run|file|deletefile|renamefile|filenameforall|statusdict|serverdict|"
+    r"systemdict|globaldict|userdict|errordict|cexec|eexec|exec|cvx|cvn|load|where|currentfile|"
+    r"readstring|readline|readhexstring|token)(?![A-Za-z0-9_.-])"
+)
+_DISALLOWED_FIGURE_PDF_TOKENS = (
+    "JS",
+    "JavaScript",
+    "OpenAction",
+    "AA",
+    "Launch",
+    "EmbeddedFile",
+    "XFA",
+    "RichMedia",
+    "JBIG2Decode",
+    "URI",
+)
+
+
+def _is_valid_passive_figure_pdf(body: bytes) -> bool:
+    if len(body) > 8 * 1024 * 1024 or bool(_raw_fallback_hex_escaped_triggers(body)):
+        return False
+    base_tok = _scan_scanner_raw_tokens(body)
+    merged_tok, fig_ev_audit = _recover_hidden_evasion_tokens(body, base_tok)
+    if (
+        fig_ev_audit.get("hex_escaped_triggers")
+        or fig_ev_audit.get("hex_escaped_syntax_evasion")
+        or not fig_ev_audit.get("objstm_unpack_complete", True)
+        or fig_ev_audit.get("recovered_hidden_triggers")
+    ):
+        return False
+    norm_body, _ = normalize_pdf_hex_names(body)
+    tok_counts = _scan_scanner_raw_tokens(norm_body)
+    if any(max(tok_counts.get(k, 0), merged_tok.get(k, 0)) > 0 for k in _DISALLOWED_FIGURE_PDF_TOKENS):
+        return False
+    for bad_kw in (
+        b"/EmbeddedFiles",
+        b"/GoToR",
+        b"/GoToE",
+        b"/SubmitForm",
+        b"/ImportData",
+        b"/FileAttachment",
+        b"/JPXDecode",
+        b"/3D",
+        b"/U3D",
+        b"/PRC",
+        b"/Collection",
+    ):
+        if bad_kw in norm_body:
+            return False
+    disallowed_fig_keys = {
+        "/JS",
+        "/JavaScript",
+        "/OpenAction",
+        "/AA",
+        "/Launch",
+        "/EmbeddedFiles",
+        "/EF",
+        "/AF",
+        "/F",
+        "/UF",
+        "/AcroForm",
+        "/Acroform",
+        "/XFA",
+        "/RichMedia",
+        "/URI",
+        "/Collection",
+    }
+    disallowed_fig_subtypes = {*_EXTERNAL_ANNOTATIONS, "/Link", "/Widget", "/Screen", "/Sound", "/Movie", "/RichMedia"}
+    try:
+        with pikepdf.open(io.BytesIO(body)) as fig_pdf:
+            if fig_pdf.is_encrypted or not (1 <= len(fig_pdf.pages) <= 8) or len(fig_pdf.objects) > 1024:
+                return False
+            pending_fig: list[Any] = [
+                fig_pdf.Root,
+                *(obj for obj in fig_pdf.objects if isinstance(obj, _PDF_CONTAINERS)),
+            ]
+            seen_fig_objgens: set[tuple[int, int]] = set()
+            fig_steps = 0
+            while pending_fig:
+                fig_steps += 1
+                if fig_steps > 8192:
+                    return False
+                cur = pending_fig.pop()
+                if not isinstance(cur, _PDF_CONTAINERS):
+                    continue
+                if cur.is_indirect:
+                    if cur.objgen in seen_fig_objgens:
+                        continue
+                    seen_fig_objgens.add(cur.objgen)
+                if _container_size(cur) > 4096:
+                    return False
+                if isinstance(cur, pikepdf.Array):
+                    pending_fig.extend(item for item in cur if isinstance(item, _PDF_CONTAINERS))
+                else:
+                    keys = set(cur.keys())
+                    if keys.intersection(disallowed_fig_keys):
+                        return False
+                    if "/Annots" in keys:
+                        annots_val = cur.get("/Annots")
+                        if not isinstance(annots_val, pikepdf.Array) or len(annots_val) > 0:
+                            return False
+                    if str(cur.get("/S") or "") in {"/JavaScript", "/URI", *_NON_JS_ACTIONS}:
+                        return False
+                    if str(cur.get("/Subtype") or "") in disallowed_fig_subtypes:
+                        return False
+                    pending_fig.extend(
+                        child
+                        for k, child in cur.items()
+                        if k not in {"/Parent", "/P"} and isinstance(child, _PDF_CONTAINERS)
+                    )
+            uninsp: list[dict[str, Any]] = []
+            if (
+                inspect_pdf_codec_anomalies(
+                    fig_pdf,
+                    has_jbig2_magic=b"\x97JB2\r\n\x1a\n" in body,
+                    uninspected_out=uninsp,
+                    doc_budget=DecodeBudget(4 * 1024 * 1024),
+                )
+                or uninsp
+            ):
+                return False
+    except (pikepdf.PdfError, ValueError, TypeError, OverflowError):
+        return False
+    return True
+
+
+def _is_valid_passive_companion_payload(body: bytes, ext: str) -> bool:
+    if not body:
+        return False
+    lead = body[:64].lstrip(b" \t\r\n\x00\xef\xbb\xbf")
+    if ext == ".pdf":
+        return lead.startswith(b"%PDF-") and _is_valid_passive_figure_pdf(body)
+    if lead.startswith(
+        (
+            b"MZ",
+            b"\x7fELF",
+            b"PK\x03\x04",
+            b"PK\x05\x06",
+            b"Rar!",
+            b"7z\xbc\xaf\x27\x1c",
+            b"%PDF-",
+            b"#!",
+            b"FWS",
+            b"CWS",
+            b"ZWS",
+        )
+    ):
+        return False
+    if ext != ".eps" and lead.startswith(b"%!PS"):
+        return False
+    if ext == ".png":
+        try:
+            png_info = png_structure(body)
+        except MediaIssue:
+            return False
+        return bool(png_info.get("complete")) and not png_info.get("reason_codes")
+    if ext in {".jpg", ".jpeg"}:
+        if not body.startswith(b"\xff\xd8\xff"):
+            return False
+        return not _codec_reasons(jpeg_structure, body)
+
+    if len(body) > 8 * 1024 * 1024:
+        return False
+    if ext == ".eps":
+        if not lead.startswith(b"%!PS-Adobe-"):
+            return False
+        first_line = lead.splitlines()[0] if lead.splitlines() else b""
+        if b"EPSF-" not in first_line or b"%%BoundingBox:" not in body[:8192]:
+            return False
+    if b"\x00" in body:
+        try:
+            text = body.decode("utf-16") if body.startswith((b"\xff\xfe", b"\xfe\xff")) else ""
+        except UnicodeDecodeError:
+            return False
+        if not text:
+            return False
+    else:
+        try:
+            text = body.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            if ext in {".xml", ".json"}:
+                return False
+            text = body.decode("latin1")
+
+    if not text:
+        return False
+    printable = sum(1 for ch in text if ch.isprintable() or ch in "\r\n\t\f")
+    if printable / len(text) < 0.96:
+        return False
+    low = text.lower()
+    if "<!doctype" in low or "<!entity" in low or "http://www.xfa.org/schema/" in low:
+        return False
+    if ext == ".xml":
+        observed_pis: list[tuple[str, str]] = []
+
+        class _PICollector(ET.TreeBuilder):
+            def pi(self, target: str, pi_text: str) -> Any:
+                observed_pis.append((target, pi_text))
+                return None
+
+        try:
+            xml_parser = ET.XMLParser(target=_PICollector(insert_pis=False))
+            root_el = ET.fromstring(text, parser=xml_parser)
+        except (ET.ParseError, RecursionError):
+            return False
+        if any(not _is_valid_xml_pi(t, b) for t, b in observed_pis):
+            return False
+        root_local = str(root_el.tag).rsplit("}", 1)[-1].lower()
+        if root_local in {"xdp", "xfa", *_DISALLOWED_XML_TAGS}:
+            return False
+        return _validate_passive_xml_tree(root_el, in_svg=(root_local == "svg"), counter=[0])
+    if any(
+        tok in low
+        for tok in (
+            "<html",
+            "<svg",
+            "<script",
+            "<iframe",
+            "<hta:",
+            "javascript:",
+            "vbscript:",
+            "smb:",
+            "mhtml:",
+            "<?php",
+            "wscript.shell",
+            "activexobject",
+        )
+    ):
+        return False
+    if ext == ".eps" and _DISALLOWED_EPS_OP_RE.search(text):
+        return False
+    if ext == ".json":
+        try:
+            json.loads(text)
+        except (ValueError, RecursionError):
+            return False
+        return True
+    return True
+
+
+def _collect_embedded_files_name_tree_specs(
+    node: Any,
+    out_specs: list[pikepdf.Dictionary],
+    *,
+    seen_nodes: set[tuple[int, int]],
+    depth: int = 0,
+) -> bool:
+    if depth > 64 or not isinstance(node, pikepdf.Dictionary):
+        return False
+    if node.is_indirect:
+        if node.objgen in seen_nodes or len(seen_nodes) > 4096:
+            return False
+        seen_nodes.add(node.objgen)
+    names = node.get("/Names")
+    if names is not None:
+        if not isinstance(names, pikepdf.Array) or len(names) % 2 != 0 or len(names) > 8192:
+            return False
+        for idx in range(1, len(names), 2):
+            val = names[idx]
+            if not isinstance(val, pikepdf.Dictionary) or isinstance(val, pikepdf.Stream) or "/EF" not in val:
+                return False
+            out_specs.append(val)
+    kids = node.get("/Kids")
+    if kids is not None:
+        if not isinstance(kids, pikepdf.Array) or len(kids) > 4096:
+            return False
+        for kid in kids:
+            if not _collect_embedded_files_name_tree_specs(kid, out_specs, seen_nodes=seen_nodes, depth=depth + 1):
+                return False
+    return names is not None or kids is not None
+
+
+def _verify_passive_embedded_files(
+    pdf: pikepdf.Pdf,
+    non_js: set[str],
+    doc_budget: DecodeBudget,
+    *,
+    has_scripts: bool = False,
+) -> bool:
+    if (
+        has_scripts
+        or pdf.is_encrypted
+        or len(pdf.objects) > _CODEC_OBJECT_LIMIT
+        or doc_budget.remaining <= 0
+        or bool(
+            non_js.intersection(
+                {
+                    "action_inspection_limit",
+                    "codec_inspection_limit",
+                    "supplemental_inspection_incomplete",
+                    "javascript_body_unavailable",
+                    *_EXTERNAL_ANNOTATIONS,
+                    *_NON_JS_ACTIONS,
+                }
+            )
+        )
+        or "/Collection" in pdf.Root
+    ):
+        return False
+
+    ef_filespecs: list[pikepdf.Dictionary] = []
+    seen_fs_objgens: set[tuple[int, int]] = set()
+
+    def add_filespec(fs_dict: pikepdf.Dictionary) -> None:
+        if fs_dict.is_indirect:
+            if fs_dict.objgen in seen_fs_objgens:
+                return
+            seen_fs_objgens.add(fs_dict.objgen)
+        ef_filespecs.append(fs_dict)
+
+    names_dict = pdf.Root.get("/Names")
+    if isinstance(names_dict, pikepdf.Dictionary) and "/EmbeddedFiles" in names_dict:
+        tree_specs: list[pikepdf.Dictionary] = []
+        if not _collect_embedded_files_name_tree_specs(names_dict.get("/EmbeddedFiles"), tree_specs, seen_nodes=set()):
+            return False
+        for spec in tree_specs:
+            add_filespec(spec)
+
+    all_embedded_stream_objgens: set[tuple[int, int]] = set()
+    total_direct_embedded_streams = 0
+    disallowed_keys = {
+        "/JS",
+        "/JavaScript",
+        "/Launch",
+        "/XFA",
+        "/RichMedia",
+        "/Movie",
+        "/Sound",
+        "/Rendition",
+        "/3D",
+        "/U3D",
+        "/PRC",
+        "/Collection",
+    }
+    disallowed_actions = {"/JavaScript", *_NON_JS_ACTIONS}
+
+    pending: list[Any] = [pdf.Root, *(obj for obj in pdf.objects if isinstance(obj, _PDF_CONTAINERS))]
+    visited_indirect: set[tuple[int, int]] = set()
+    steps = 0
+    while pending:
+        steps += 1
+        if steps > 200_000:
+            return False
+        cur = pending.pop()
+        if not isinstance(cur, _PDF_CONTAINERS):
+            continue
+        if cur.is_indirect:
+            if cur.objgen in visited_indirect:
+                continue
+            visited_indirect.add(cur.objgen)
+        if _container_size(cur) > _ACTION_CONTAINER_LIMIT:
+            return False
+        if isinstance(cur, pikepdf.Stream) and str(cur.get("/Type") or "") == "/EmbeddedFile":
+            if cur.is_indirect:
+                all_embedded_stream_objgens.add(cur.objgen)
+            else:
+                total_direct_embedded_streams += 1
+        if isinstance(cur, pikepdf.Array):
+            pending.extend(item for item in cur if isinstance(item, _PDF_CONTAINERS))
+        else:
+            cur_keys = set(cur.keys())
+            if (
+                bool(disallowed_keys.intersection(cur_keys))
+                or str(cur.get("/S") or "") in disallowed_actions
+                or str(cur.get("/Subtype") or "") in _EXTERNAL_ANNOTATIONS
+            ):
+                return False
+            if str(cur.get("/Type") or "") in {"/Filespec", "/F"} and "/EF" not in cur:
+                return False
+            if "/AF" in cur:
+                af_val = cur.get("/AF")
+                af_items = af_val if isinstance(af_val, pikepdf.Array) else [af_val]
+                for af_item in af_items:
+                    if not isinstance(af_item, pikepdf.Dictionary) or "/EF" not in af_item:
+                        return False
+                    add_filespec(af_item)
+            if "/EF" in cur:
+                add_filespec(cur)
+            pending.extend(child for child in cur.values() if isinstance(child, _PDF_CONTAINERS))
+
+    if not ef_filespecs:
+        return not all_embedded_stream_objgens and total_direct_embedded_streams == 0
+
+    allowance = min(doc_budget.remaining, 24 * 1024 * 1024)
+    ef_budget = DecodeBudget(allowance)
+    verified_stream_objgens: set[tuple[int, int]] = set()
+    checked_indirect_ext: dict[tuple[tuple[int, int], str], bool] = {}
+    verified_direct_streams = 0
+    try:
+        for fs in ef_filespecs:
+            if any(k in fs for k in ("/RF", "/CollectionItem", "/V")) or str(fs.get("/FS") or "") == "/URL":
+                return False
+            ef = fs.get("/EF")
+            if not isinstance(ef, pikepdf.Dictionary) or not ef.keys():
+                return False
+            if not set(ef.keys()) <= {"/F", "/UF", "/DOS", "/Mac", "/Unix"}:
+                return False
+            raw_names = [fs.get(k) for k in ("/UF", "/F", "/DOS", "/Mac", "/Unix") if k in fs]
+            if not raw_names:
+                return False
+            exts: set[str] = set()
+            for item in raw_names:
+                if isinstance(item, bytes):
+                    fname = item.decode("utf-8", errors="strict")
+                elif isinstance(item, pikepdf.String):
+                    fname = str(item)
+                else:
+                    return False
+                if (
+                    not fname
+                    or any(ord(ch) < 32 or ord(ch) == 127 for ch in fname)
+                    or fname.startswith("/")
+                    or "\\" in fname
+                    or ":" in fname
+                ):
+                    return False
+                segs = fname.split("/")
+                if any((not seg or seg in {".", ".."} or seg.startswith(".")) for seg in segs):
+                    return False
+                leaf = segs[-1]
+                dot = leaf.rfind(".")
+                if dot <= 0:
+                    return False
+                ext = leaf[dot:].lower()
+                if ext not in _PASSIVE_COMPANION_SUFFIXES or _URI_PAYLOAD.search(fname):
+                    return False
+                exts.add(ext)
+            if len(exts) != 1:
+                return False
+            target_ext = next(iter(exts))
+            for st in ef.values():
+                if not isinstance(st, pikepdf.Stream):
+                    return False
+                if st.is_indirect:
+                    cache_key = (st.objgen, target_ext)
+                    cached_ok = checked_indirect_ext.get(cache_key)
+                    if cached_ok is None:
+                        body, reasons = _bounded_stream_bytes(
+                            st, _stream_filters(st.get("/Filter")), ef_budget, limits=_CODEC_FILTER_LIMITS
+                        )
+                        cached_ok = bool(
+                            body is not None and not reasons and _is_valid_passive_companion_payload(body, target_ext)
+                        )
+                        checked_indirect_ext[cache_key] = cached_ok
+                    if not cached_ok:
+                        return False
+                    verified_stream_objgens.add(st.objgen)
+                else:
+                    body, reasons = _bounded_stream_bytes(
+                        st, _stream_filters(st.get("/Filter")), ef_budget, limits=_CODEC_FILTER_LIMITS
+                    )
+                    if body is None or reasons or not _is_valid_passive_companion_payload(body, target_ext):
+                        return False
+                    verified_direct_streams += 1
+    except (UnicodeDecodeError, pikepdf.PdfError, ValueError, TypeError, OverflowError):
+        return False
+    finally:
+        doc_budget.remaining = max(0, doc_budget.remaining - (allowance - ef_budget.remaining))
+
+    if not (all_embedded_stream_objgens <= verified_stream_objgens):
+        return False
+    if verified_direct_streams < total_direct_embedded_streams:
+        return False
+    return (len(verified_stream_objgens) + verified_direct_streams) >= 1
+
+
+def _is_valid_rel_pdf_target_str(raw_target: str) -> bool:
+    if not raw_target or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_target):
+        return False
+    if "%" in raw_target and unquote(raw_target) != raw_target:
+        return False
+    if "\\" in raw_target or ":" in raw_target or raw_target.startswith("/"):
+        return False
+    segs = raw_target.split("/")
+    if any((not s or s in {".", ".."}) for s in segs):
+        return False
+    return bool(_REL_PDF_TARGET_RE.fullmatch(raw_target))
+
+
+def _is_valid_passive_rel_pdf_gotor_dict(action_dict: pikepdf.Dictionary) -> bool:
+    if not set(action_dict.keys()) <= {"/Type", "/S", "/F", "/UF", "/D", "/NewWindow", "/SD"}:
+        return False
+    if "/Type" in action_dict and str(action_dict.get("/Type")) != "/Action":
+        return False
+    if "/NewWindow" in action_dict and type(action_dict.get("/NewWindow")) is not bool:
+        return False
+    if "/F" not in action_dict:
+        return False
+    f_obj = action_dict.get("/F")
+    target_values: list[Any] = []
+    if isinstance(f_obj, pikepdf.Dictionary):
+        if any(k in f_obj for k in ("/EF", "/RF", "/CollectionItem", "/V")):
+            return False
+        if not set(f_obj.keys()) <= {
+            "/Type",
+            "/FS",
+            "/F",
+            "/UF",
+            "/DOS",
+            "/Mac",
+            "/Unix",
+            "/ID",
+            "/Volatile",
+            "/Desc",
+            "/CI",
+        }:
+            return False
+        if "/FS" in f_obj and str(f_obj.get("/FS")) == "/URL":
+            return False
+        for k in ("/F", "/UF", "/DOS", "/Mac", "/Unix"):
+            if k in f_obj:
+                target_values.append(f_obj.get(k))
+    else:
+        target_values.append(f_obj)
+    if "/UF" in action_dict:
+        target_values.append(action_dict.get("/UF"))
+    if not target_values:
+        return False
+    for val in target_values:
+        if isinstance(val, bytes):
+            try:
+                text = val.decode("utf-8", errors="strict")
+            except UnicodeDecodeError:
+                return False
+        elif isinstance(val, pikepdf.String):
+            text = str(val)
+        else:
+            return False
+        if not _is_valid_rel_pdf_target_str(text):
+            return False
+    return True
+
+
+def _verify_passive_rel_pdf_gotor(pdf: pikepdf.Pdf, pages_count: int, non_js: set[str]) -> bool:
+    if (
+        "/GoToR" not in non_js
+        or pages_count < 4
+        or pdf.is_encrypted
+        or len(pdf.objects) > _CODEC_OBJECT_LIMIT
+        or bool(
+            non_js.intersection(
+                {
+                    "action_inspection_limit",
+                    "codec_inspection_limit",
+                    "supplemental_inspection_incomplete",
+                    "gotor_unc_ntlm_risk",
+                    "catalog_action_chain",
+                }
+            )
+        )
+    ):
+        return False
+
+    page_objgens = {page.obj.objgen for page in pdf.pages if page.obj.is_indirect}
+    seen_containers: set[tuple[int, int]] = set()
+    valid_indirect_gotor: set[tuple[int, int]] = set()
+    gotor_edges = 0
+    steps = 0
+    stack: list[tuple[Any, bool]] = [(pdf.Root, False)]
+
+    while stack:
+        steps += 1
+        if steps > _ACTION_CONTAINER_LIMIT:
+            return False
+        cur, is_page_link_annot = stack.pop()
+        if not isinstance(cur, _PDF_CONTAINERS):
+            continue
+        if cur.is_indirect:
+            if cur.objgen in seen_containers:
+                continue
+            seen_containers.add(cur.objgen)
+        if _container_size(cur) > _ACTION_CONTAINER_LIMIT:
+            return False
+        if isinstance(cur, pikepdf.Array):
+            for item in cur:
+                if not isinstance(item, _PDF_CONTAINERS):
+                    continue
+                if isinstance(item, (pikepdf.Dictionary, pikepdf.Stream)) and str(item.get("/S") or "") == "/GoToR":
+                    return False
+                stack.append((item, False))
+            continue
+
+        cur_is_page = cur.is_indirect and cur.objgen in page_objgens
+        for key, child in cur.items():
+            if not isinstance(child, _PDF_CONTAINERS):
+                continue
+            if isinstance(child, (pikepdf.Dictionary, pikepdf.Stream)) and str(child.get("/S") or "") == "/GoToR":
+                if not (is_page_link_annot and key == "/A") or isinstance(child, pikepdf.Stream):
+                    return False
+                if not _is_valid_passive_rel_pdf_gotor_dict(child):
+                    return False
+                gotor_edges += 1
+                if child.is_indirect:
+                    valid_indirect_gotor.add(child.objgen)
+            if key in {"/Parent", "/P"}:
+                if not child.is_indirect or child.objgen not in seen_containers:
+                    stack.append((child, False))
+                continue
+            if cur_is_page and key == "/Annots" and isinstance(child, pikepdf.Array):
+                if child.is_indirect:
+                    if child.objgen in seen_containers:
+                        continue
+                    seen_containers.add(child.objgen)
+                if _container_size(child) > _ACTION_CONTAINER_LIMIT:
+                    return False
+                for annot in child:
+                    if not isinstance(annot, _PDF_CONTAINERS):
+                        continue
+                    if (
+                        isinstance(annot, (pikepdf.Dictionary, pikepdf.Stream))
+                        and str(annot.get("/S") or "") == "/GoToR"
+                    ):
+                        return False
+                    ok_link = (
+                        isinstance(annot, pikepdf.Dictionary)
+                        and not isinstance(annot, pikepdf.Stream)
+                        and ("/Type" not in annot or str(annot.get("/Type")) == "/Annot")
+                        and str(annot.get("/Subtype") or "") == "/Link"
+                        and "/AA" not in annot
+                    )
+                    stack.append((annot, ok_link))
+            else:
+                stack.append((child, False))
+
+    for obj in pdf.objects:
+        if not isinstance(obj, _PDF_CONTAINERS):
+            continue
+        if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)) and str(obj.get("/S") or "") == "/GoToR":
+            if isinstance(obj, pikepdf.Stream) or obj.objgen not in valid_indirect_gotor:
+                return False
+        if obj.objgen not in seen_containers:
+            orphan_stack = [obj]
+            while orphan_stack:
+                steps += 1
+                if steps > _ACTION_CONTAINER_LIMIT:
+                    return False
+                item = orphan_stack.pop()
+                if not isinstance(item, _PDF_CONTAINERS):
+                    continue
+                if item.is_indirect:
+                    if item.objgen in seen_containers:
+                        continue
+                    seen_containers.add(item.objgen)
+                if isinstance(item, (pikepdf.Dictionary, pikepdf.Stream)) and str(item.get("/S") or "") == "/GoToR":
+                    return False
+                children = item if isinstance(item, pikepdf.Array) else item.values()
+                for c in children:
+                    if not isinstance(c, _PDF_CONTAINERS):
+                        continue
+                    if isinstance(c, (pikepdf.Dictionary, pikepdf.Stream)) and str(c.get("/S") or "") == "/GoToR":
+                        return False
+                    if not c.is_indirect or c.objgen not in seen_containers:
+                        orphan_stack.append(c)
+
+    return gotor_edges >= 1
+
+
 def _inspect_additional_evidence(
     data: bytes,
     reader: PdfReader,
@@ -1637,8 +3273,10 @@ def _inspect_additional_evidence(
     attachment_index = 0
     gotor_index = 0
     has_jbig2_magic = _JBIG2_MAGIC in data
+    uri_cap_hit = len(uris) >= 256
 
     def inspect_uri(value: Any, path: str, action: str) -> int:
+        nonlocal uri_cap_hit
         candidates: list[tuple[str, str]] = []
         uri = value.get("/URI")
         if isinstance(uri, pikepdf.String):
@@ -1659,17 +3297,21 @@ def _inspect_additional_evidence(
             if canon is None:
                 continue
             raw_clean, _ = canon
-            if raw_clean in seen_uris or len(uris) >= 256:
-                continue
             evidence_id = f"action:uri_{len(uris)}"
             evidence = _uri_evidence(raw_clean, evidence_id, path, source=src_name)
             if not evidence:
                 continue
-            seen_uris.add(evidence["uri"])
-            uris.append(evidence)
-            if evidence["is_suspicious"]:
-                register(evidence_id, "action", value, path, action_role="suspicious_uri")
-            count += 1 + int(action == "/URI")
+            was_new = evidence["uri"] not in seen_uris
+            merged, capped = _merge_or_append_uri_evidence(uris, evidence)
+            if capped:
+                uri_cap_hit = True
+                continue
+            if merged is not None:
+                seen_uris.add(merged["uri"])
+                if was_new:
+                    if merged["is_suspicious"]:
+                        register(evidence_id, "action", value, path, action_role="suspicious_uri")
+                    count += 1 + int(action == "/URI")
         return count
 
     try:
@@ -1700,8 +3342,11 @@ def _inspect_additional_evidence(
                             source="annot_uri",
                         )
                         if evidence:
-                            seen_uris.add(evidence["uri"])
-                            uris.append(evidence)
+                            merged, capped = _merge_or_append_uri_evidence(uris, evidence)
+                            if capped:
+                                uri_cap_hit = True
+                            elif merged is not None:
+                                seen_uris.add(merged["uri"])
                 annotations_left -= min(annotations_left, len(annotations))
                 if not annotations_left:
                     break
@@ -1928,6 +3573,27 @@ def _inspect_additional_evidence(
                     audit["inspected_acroform_tokens"] = sum(
                         _is_inactive_acroform(root.get(key)) for key in ("/AcroForm", "/Acroform")
                     )
+            if (
+                "/EmbeddedFiles" in non_js
+                or raw_tokens.get("EmbeddedFile", 0) > 0
+                or any(r.get("kind") == "filespec" for r in records)
+            ):
+                audit["verified_passive_embedded_files"] = _verify_passive_embedded_files(
+                    pdf,
+                    non_js,
+                    doc_budget,
+                    has_scripts=bool(scripts) or xfa_analysis["present"] or "javascript_body_unavailable" in non_js,
+                )
+            if "/GoToR" in non_js:
+                audit["verified_passive_rel_pdf_gotor"] = _verify_passive_rel_pdf_gotor(pdf, len(pdf.pages), non_js)
+            audit["uri_extraction_complete"] = bool(
+                len(pdf.pages) <= 2048
+                and annotations_left > 0
+                and not uri_cap_hit
+                and "action_inspection_limit" not in non_js
+                and "codec_inspection_limit" not in non_js
+                and "supplemental_inspection_incomplete" not in non_js
+            )
             structural_audit.update(audit)
     except (pikepdf.PdfError, pypdf.errors.PyPdfError, ValueError, TypeError):
         non_js.add("supplemental_inspection_incomplete")
@@ -2276,6 +3942,9 @@ class InstantPDFIngestion:
         as_numpy: bool = False,
         v3_contract_path: Path | str | None = None,
         v4_contract_path: Path | str | None = None,
+        *,
+        candidate_v4_only: bool = False,
+        v4_contract_bytes: bytes | None = None,
     ) -> None:
         if node_in_dim not in (19, 23):
             raise ValueError("unsupported_node_in_dim")
@@ -2289,6 +3958,46 @@ class InstantPDFIngestion:
             else:
                 self._torch = torch
         self.as_numpy: bool = self._torch is None
+
+        if candidate_v4_only:
+            if scaler_path is not None:
+                raise ValueError("candidate_v4_rejects_legacy_scaler_path")
+            if v3_contract_path is not None:
+                raise ValueError("candidate_v4_rejects_v3_contract_path")
+            if v4_contract_bytes is None and v4_contract_path is None:
+                raise ValueError("candidate_v4_requires_contract")
+            self.feature_names: list[str] = []
+            self.scaler_mean: np.ndarray = np.empty(0, dtype=np.float32)
+            self.scaler_scale: np.ndarray = np.empty(0, dtype=np.float32)
+            self.v3_contract: dict[str, Any] = {}
+            self.v3_feature_names: list[str] = []
+            self.v3_center = np.empty(0, dtype=np.float64)
+            self.v3_scale = np.empty(0, dtype=np.float64)
+            raw_v4 = (
+                v4_contract_bytes.decode("utf-8", errors="strict")
+                if v4_contract_bytes is not None
+                else Path(v4_contract_path).read_text(encoding="utf-8")  # type: ignore[arg-type]
+            )
+            self.v4_contract: dict[str, Any] = json.loads(raw_v4)
+            self.contract_version: str | None = self.v4_contract.get("contract_version")
+            self.contract_verified: bool = self.contract_version == "pdf-transgraph-v4-regime-b"
+            if not self.contract_verified:
+                raise ValueError("invalid_transgraph_v4_contract_version")
+            self.v4_feature_names: list[str] = self.v4_contract["feature_names"]
+            self.v4_center = np.asarray(self.v4_contract["center"], dtype=np.float64)
+            self.v4_scale = np.asarray(self.v4_contract["scale"], dtype=np.float64)
+            if (
+                tuple(self.v4_feature_names) != REGIME_B_NAMES
+                or tuple(self.v4_contract["feature_indices_73"]) != REGIME_B_INDICES
+                or self.v4_center.shape != (29,)
+                or self.v4_scale.shape != (29,)
+                or not np.isfinite(self.v4_center).all()
+                or not np.isfinite(self.v4_scale).all()
+                or np.any(self.v4_scale == 0)
+            ):
+                raise ValueError("invalid_transgraph_v4_contract")
+            return
+
         path = Path(scaler_path) if scaler_path is not None else DEFAULT_SCALER_PATH
         with path.open("r", encoding="utf-8") as stream:
             scaler_data = json.load(stream)
@@ -2446,7 +4155,9 @@ class InstantPDFIngestion:
         if b"%PDF-" not in data[:1024]:
             raise ValueError("not_a_pdf_missing_header")
         pdf_size = len(data)
-        raw_tokens, evasion_unpack_audit = _recover_hidden_evasion_tokens(data, _scan_scanner_raw_tokens(data))
+        raw_tokens, evasion_unpack_audit = _recover_hidden_evasion_tokens(
+            data, _scan_scanner_raw_tokens(data), password=password
+        )
         raw_entropy = _shannon_entropy(data)
         header_pos = data.find(b"%PDF-")
         pdf_version = None
@@ -2471,7 +4182,7 @@ class InstantPDFIngestion:
         xfa_analysis = {"present": False, "javascript_count": 0, "formcalc_count": 0, "xml_nodes": 0, "anomalies": []}
         graph_bytes = data
         metadata_size = 0.0
-        encrypted = bool(raw_tokens.get("Encrypt"))
+        encrypted = bool(raw_tokens.get("Encrypt")) or bool(evasion_unpack_audit.get("password_locked_detected"))
         password_locked = unlocked_with_password = unlocked_empty_password = False
         inspection_warnings: list[str] = []
 
@@ -2480,18 +4191,22 @@ class InstantPDFIngestion:
         except Exception:
             reader, pages_count = None, max(raw_tokens["page_command"], 1)
 
+        if reader is not None and reader.is_encrypted:
+            encrypted = True
+
         if reader is None or (encrypted and reader.is_encrypted):
             try:
                 with pikepdf.open(io.BytesIO(data), password=password or "") as pdf:
+                    if pdf.is_encrypted:
+                        encrypted = True
                     unlocked = io.BytesIO()
                     pdf.save(unlocked, encryption=False)
                     unlocked_with_password = pdf.is_encrypted and password is not None
                     unlocked_empty_password = pdf.is_encrypted and password is None
                 graph_bytes = unlocked.getvalue()
                 reader, pages_count = _open_scanner_reader(graph_bytes)
-            except pikepdf.PasswordError as exc:
-                if not encrypted:
-                    raise ValueError("pdf_parse_failed") from exc
+            except pikepdf.PasswordError:
+                encrypted = True
                 reader, pages_count = None, max(raw_tokens["page_command"], 1)
                 password_locked = True
                 inspection_warnings.append(
@@ -2510,6 +4225,9 @@ class InstantPDFIngestion:
             "inspected_acroform_tokens": 0,
             "inspected_benign_openaction_tokens": 0,
             "inspected_benign_aa_tokens": 0,
+            "verified_passive_embedded_files": False,
+            "verified_passive_rel_pdf_gotor": False,
+            "uri_extraction_complete": False,
         }
         polyglot_analysis = inspect_polyglot_and_revisions(data, header_pos, last_eof)
         recovered = evasion_unpack_audit["recovered_hidden_triggers"]
@@ -2562,24 +4280,20 @@ class InstantPDFIngestion:
         ast_tokens, ast_stats, ast_node_counts = self._extract_ast_stream(extracted_scripts, xfa_analysis["anomalies"])
         js_semantics = evaluate_javascript_semantics(extracted_scripts, ast_stats, ast_node_counts)
 
-        seen_extracted_uris = {item["uri"] for item in extracted_uris}
+        uri_cap_exceeded = len(extracted_uris) >= 256
         for js_url in js_semantics.get("resolved_urls", ()):
-            if len(extracted_uris) >= 256:
-                break
             evidence = _uri_evidence(
                 js_url,
                 f"action:js_uri_{len(extracted_uris)}",
                 "/JavaScript/app.launchURL",
                 source="javascript_url",
             )
-            if evidence and evidence["uri"] not in seen_extracted_uris:
-                seen_extracted_uris.add(evidence["uri"])
-                extracted_uris.append(evidence)
+            _, capped = _merge_or_append_uri_evidence(extracted_uris, evidence)
+            if capped:
+                uri_cap_exceeded = True
 
         if reader is not None and not password_locked:
             for stream_url, p_idx in _extract_flate_stream_urls(reader, pages_count):
-                if len(extracted_uris) >= 256:
-                    break
                 evidence = _uri_evidence(
                     stream_url,
                     f"stream:uri_p{p_idx}_{len(extracted_uris)}",
@@ -2587,11 +4301,27 @@ class InstantPDFIngestion:
                     page_index=p_idx,
                     source="flate_text_stream",
                 )
-                if evidence and evidence["uri"] not in seen_extracted_uris:
-                    seen_extracted_uris.add(evidence["uri"])
-                    extracted_uris.append(evidence)
+                _, capped = _merge_or_append_uri_evidence(extracted_uris, evidence)
+                if capped:
+                    uri_cap_exceeded = True
 
-        phishing_analysis = _analyze_phishing(reader, extracted_uris, pages_count, records, qr_analysis)
+        prose_coverage_ok = bool(
+            structural_audit.get("uri_extraction_complete") is True
+            and not uri_cap_exceeded
+            and not password_locked
+            and qr_analysis.get("coverage_complete", True) is True
+            and not non_js_triggers.intersection(
+                {"action_inspection_limit", "codec_inspection_limit", "supplemental_inspection_incomplete"}
+            )
+        )
+        phishing_analysis = _analyze_phishing(
+            reader,
+            extracted_uris,
+            pages_count,
+            records,
+            qr_analysis,
+            prose_coverage_complete=prose_coverage_ok,
+        )
         graph_data = self._build_hetero_graph(records, raw_edges)
         tab_features, raw_feature_vec = self._build_tabular_features(
             data=data,
@@ -2752,12 +4482,11 @@ class InstantPDFIngestion:
                         if isinstance(target, str)
                         else None
                     )
-                    if uri and not any(existing.get("uri") == uri["uri"] for existing in extracted_uris):
-                        if len(extracted_uris) < 256:
-                            extracted_uris.append(uri)
-                    if uri and uri["is_suspicious"]:
-                        is_threat_trigger = True
-                        action_role = "suspicious_uri"
+                    if uri:
+                        merged_uri, _ = _merge_or_append_uri_evidence(extracted_uris, uri)
+                        if merged_uri and merged_uri["is_suspicious"]:
+                            is_threat_trigger = True
+                            action_role = "suspicious_uri"
             if action_role is None and not is_threat_trigger:
                 if evidence_id == "action:open_action":
                     if is_navigation_destination(obj_ref):
@@ -3126,6 +4855,7 @@ class InstantPDFIngestion:
                         )
                 except (pikepdf.PdfError, ValueError, TypeError, OverflowError):
                     return {"supplemental_inspection_incomplete"}, empty_qr_analysis(), _differential_summary(), 0
+            structural_audit["uri_extraction_complete"] = True
             return set(), empty_qr_analysis(), _differential_summary(), 0
 
         def register_supplemental(
@@ -3636,6 +5366,8 @@ class InstantPDFIngestion:
                 }
             )
 
+        if not self.feature_names:
+            return None, []
         raw_vec: list[float | None] = [measured.get(name) for name in self.feature_names]
         if any(v is None for v in raw_vec):
             return None, raw_vec

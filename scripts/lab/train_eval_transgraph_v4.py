@@ -72,12 +72,17 @@ DEFAULT_STRESS = OFFLINE / "byte_level_stress_v3.json"
 LOCKED_V3 = REPO / "reports/experiments/transgraph_v3/run_20261123T095927Z_16abd6134688"
 STRESS_SHA256 = "1e13f4f5cff5c9eeeefc884e80a6ee28df83a9fb7c693208f347c9a4a48fd90f"
 FULL_MODEL = "pdf_transgraph_v4"
+V4_1_MODEL = "pdf_transgraph_v4_1"
 ABLATIONS = {
     "gin_tab_baseline": ({"encoder_type": "gin", "enable_action_ir": False, "enable_spd_bias": False}, False),
     "v4_no_action_ir": ({"enable_action_ir": False}, True),
     "v4_no_spd_bias": ({"enable_spd_bias": False}, True),
     "v4_no_monotonic_loss": ({}, False),
     FULL_MODEL: ({}, True),
+}
+ARM_SPECS = {
+    **ABLATIONS,
+    V4_1_MODEL: ({}, True),
 }
 REGRESSION_DISCLOSURE = (
     "Test_Internal, Phase 2 Byte Stress, reviewed controls and Subset B reuse established study cohorts. "
@@ -254,6 +259,8 @@ def _resource_limit_features(raw: np.ndarray, rows: np.ndarray) -> None:
 def _split_logical_batch_into_microbatches(
     positions: np.ndarray,
     node_counts: np.ndarray,
+    *,
+    max_small_step: int = 128,
 ) -> list[np.ndarray]:
     """Split a uniform logical batch into size-sorted micro-batches to cap VRAM without altering sample weights."""
     order = np.argsort(node_counts[positions], kind="stable")
@@ -269,9 +276,9 @@ def _split_logical_batch_into_microbatches(
         elif cur_len > 64:
             step = 32
         else:
-            # Cap at <= 64 boundary or 128 items
+            # Cap at <= 64 boundary or max_small_step items
             end_64 = int(np.searchsorted(sorted_len, 64, side="right"))
-            step = min(128, max(1, end_64 - start))
+            step = min(max_small_step, max(1, end_64 - start))
         micros.append(sorted_pos[start : start + step])
         start += step
     return micros
@@ -287,35 +294,47 @@ def format_view(
     *,
     drop_prob: float = 0.10,
     attach_aug_prob: float = 0.0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[PackedGraph | None]]:
+    filespec_pool: np.ndarray | None = None,
+    return_att_mask: bool = False,
+) -> tuple[Any, ...]:
     perturbed = perturb_raw_format(raw, can_linearize, rng, enable_padding=True)
     has_graph = np.asarray([g is not None for g in graphs], dtype=bool)
     perturbed = simulate_objstm_tabular_mask(perturbed, has_graph, rng, prob=0.20)
+    att_mask = np.zeros((len(raw),), dtype=bool)
     if attach_aug_prob > 0.0:
-        att_draw = (rng.random(len(raw)) < attach_aug_prob) & has_graph
-        if att_draw.any():
-            ir, active, graphs = ir.copy(), active.copy(), graphs.copy()
-            for idx_r in np.flatnonzero(att_draw):
-                g_cur = graphs[int(idx_r)]
-                if g_cur is None:
-                    continue
-                k_att = int(rng.integers(4, 96))
-                perturbed[idx_r, IDX["lexical_EmbeddedFile"]] += float(k_att)
-                perturbed[idx_r, IDX["lexical_obj"]] += float(2 * k_att)
-                perturbed[idx_r, IDX["lexical_endobj"]] += float(2 * k_att)
-                perturbed[idx_r, IDX["lexical_stream"]] += float(k_att)
-                perturbed[idx_r, IDX["lexical_endstream"]] += float(k_att)
-                perturbed[idx_r, IDX["raw_size_bytes"]] += float(k_att * int(rng.integers(2048, 16384)))
-                nx_b, nt_b, es_b, ed_b, er_b = g_cur[:5]
-                room = MAX_NODES - len(nx_b)
-                if room > 0:
-                    add_m = min(k_att, room)
-                    add_nx = np.zeros((add_m, nx_b.shape[1]), dtype=np.float32)
+        if filespec_pool is not None:
+            if len(filespec_pool) == 0:
+                raise ValueError("empty_filespec_pool")
+            has_catalog = np.asarray(
+                [g is not None and len(g[1]) > 0 and bool((g[1] == 0).any()) for g in graphs],
+                dtype=bool,
+            )
+            has_room = np.asarray([g is not None and len(g[0]) < MAX_NODES for g in graphs], dtype=bool)
+            att_draw = (rng.random(len(raw)) < attach_aug_prob) & has_graph & has_catalog & has_room
+            if att_draw.any():
+                ir, active, graphs = ir.copy(), active.copy(), graphs.copy()
+                for idx_r in np.flatnonzero(att_draw):
+                    g_cur = graphs[int(idx_r)]
+                    if g_cur is None:
+                        continue
+                    nx_b, nt_b, es_b, ed_b, er_b = g_cur[:5]
+                    room = MAX_NODES - len(nx_b)
+                    cat_matches = np.flatnonzero(nt_b == 0)
+                    if room < 1 or not len(cat_matches):
+                        continue
+                    want_k = int(rng.integers(8, 129))
+                    add_m = min(want_k, room)
+                    pool_idx = rng.integers(0, len(filespec_pool), size=add_m)
+                    add_nx = filespec_pool[pool_idx].copy()
                     add_nt = np.full((add_m,), 7, dtype=np.int64)
-                    cat_idx = int(np.flatnonzero(nt_b == 0)[0]) if (nt_b == 0).any() else 0
-                    add_es = np.full((add_m,), cat_idx, dtype=np.int64)
+                    # Observed Train benign filespec edges use rel=7 (REF) from pdf_object (8) or catalog (0).
+                    obj_anchors = np.flatnonzero(nt_b == 8)
+                    if len(obj_anchors) > 0:
+                        add_es = rng.choice(obj_anchors, size=add_m).astype(np.int64)
+                    else:
+                        add_es = np.full((add_m,), int(cat_matches[0]), dtype=np.int64)
                     add_ed = np.arange(len(nx_b), len(nx_b) + add_m, dtype=np.int64)
-                    add_er = np.full((add_m,), 5, dtype=np.int64)
+                    add_er = np.full((add_m,), 7, dtype=np.int64)
                     packed_att = pack_graph(
                         (
                             np.concatenate((nx_b, add_nx), axis=0),
@@ -325,23 +344,108 @@ def format_view(
                             np.concatenate((er_b, add_er), axis=0),
                         )
                     )
+                    if packed_att is None:
+                        continue
                     graphs[int(idx_r)] = packed_att
-                    if packed_att is not None:
-                        ir[int(idx_r)], active[int(idx_r)] = extract_single_graph_action_ir_np(
-                            *packed_att[:6], packed_att[7], packed_att[8]
+                    ir[int(idx_r)], active[int(idx_r)] = extract_single_graph_action_ir_np(
+                        *packed_att[:6], packed_att[7], packed_att[8]
+                    )
+                    perturbed[idx_r, IDX["lexical_EmbeddedFile"]] += float(add_m)
+                    perturbed[idx_r, IDX["lexical_obj"]] += float(2 * add_m)
+                    perturbed[idx_r, IDX["lexical_endobj"]] += float(2 * add_m)
+                    perturbed[idx_r, IDX["lexical_stream"]] += float(add_m)
+                    perturbed[idx_r, IDX["lexical_endstream"]] += float(add_m)
+                    perturbed[idx_r, IDX["raw_size_bytes"]] += float(add_m * int(rng.integers(2048, 16384)))
+                    att_mask[idx_r] = True
+                if att_mask.any():
+                    sub = perturbed[att_mask].copy()
+                    _recompute_derived(sub)
+                    perturbed[att_mask] = sub
+        else:
+            att_draw = (rng.random(len(raw)) < attach_aug_prob) & has_graph
+            if att_draw.any():
+                ir, active, graphs = ir.copy(), active.copy(), graphs.copy()
+                for idx_r in np.flatnonzero(att_draw):
+                    g_cur = graphs[int(idx_r)]
+                    if g_cur is None:
+                        continue
+                    k_att = int(rng.integers(4, 96))
+                    perturbed[idx_r, IDX["lexical_EmbeddedFile"]] += float(k_att)
+                    perturbed[idx_r, IDX["lexical_obj"]] += float(2 * k_att)
+                    perturbed[idx_r, IDX["lexical_endobj"]] += float(2 * k_att)
+                    perturbed[idx_r, IDX["lexical_stream"]] += float(k_att)
+                    perturbed[idx_r, IDX["lexical_endstream"]] += float(k_att)
+                    perturbed[idx_r, IDX["raw_size_bytes"]] += float(k_att * int(rng.integers(2048, 16384)))
+                    nx_b, nt_b, es_b, ed_b, er_b = g_cur[:5]
+                    room = MAX_NODES - len(nx_b)
+                    if room > 0:
+                        add_m = min(k_att, room)
+                        add_nx = np.zeros((add_m, nx_b.shape[1]), dtype=np.float32)
+                        add_nt = np.full((add_m,), 7, dtype=np.int64)
+                        cat_idx = int(np.flatnonzero(nt_b == 0)[0]) if (nt_b == 0).any() else 0
+                        add_es = np.full((add_m,), cat_idx, dtype=np.int64)
+                        add_ed = np.arange(len(nx_b), len(nx_b) + add_m, dtype=np.int64)
+                        add_er = np.full((add_m,), 5, dtype=np.int64)
+                        packed_att = pack_graph(
+                            (
+                                np.concatenate((nx_b, add_nx), axis=0),
+                                np.concatenate((nt_b, add_nt), axis=0),
+                                np.concatenate((es_b, add_es), axis=0),
+                                np.concatenate((ed_b, add_ed), axis=0),
+                                np.concatenate((er_b, add_er), axis=0),
+                            )
                         )
-            _recompute_derived(perturbed)
+                        graphs[int(idx_r)] = packed_att
+                        if packed_att is not None:
+                            ir[int(idx_r)], active[int(idx_r)] = extract_single_graph_action_ir_np(
+                                *packed_att[:6], packed_att[7], packed_att[8]
+                            )
+                            att_mask[idx_r] = True
+                _recompute_derived(perturbed)
     if drop_prob <= 0.0:
-        return perturbed, ir, active, graphs
+        return (perturbed, ir, active, graphs, att_mask) if return_att_mask else (perturbed, ir, active, graphs)
     drops = rng.random(len(raw)) < drop_prob
     _resource_limit_features(perturbed, drops)
     if not drops.any():
-        return perturbed, ir, active, graphs
+        return (perturbed, ir, active, graphs, att_mask) if return_att_mask else (perturbed, ir, active, graphs)
     ir, active, graphs = ir.copy(), active.copy(), graphs.copy()
     ir[drops], active[drops] = EMPTY_IR, False
+    att_mask[drops] = False
     for i in np.flatnonzero(drops):
         graphs[i] = None
-    return perturbed, ir, active, graphs
+    return (perturbed, ir, active, graphs, att_mask) if return_att_mask else (perturbed, ir, active, graphs)
+
+
+def rechunk_post_aug_indices(
+    clean_graphs: list[PackedGraph | None],
+    aug_graphs: list[PackedGraph | None],
+    *,
+    mid_cap: int = 160,
+    mid_step: int = 32,
+    large_step: int = 16,
+) -> list[np.ndarray]:
+    """Bucket local row indices by max(clean, augmented) node count to bound dense attention padding."""
+    n = len(clean_graphs)
+    if n == 0:
+        return []
+    pair_nodes = np.asarray(
+        [
+            max(
+                0 if clean_graphs[i] is None else len(clean_graphs[i][0]),
+                0 if aug_graphs[i] is None else len(aug_graphs[i][0]),
+            )
+            for i in range(n)
+        ],
+        dtype=np.int32,
+    )
+    mid = np.flatnonzero(pair_nodes <= mid_cap)
+    large = np.flatnonzero(pair_nodes > mid_cap)
+    chunks: list[np.ndarray] = []
+    for s in range(0, len(mid), mid_step):
+        chunks.append(mid[s : s + mid_step])
+    for s in range(0, len(large), large_step):
+        chunks.append(large[s : s + large_step])
+    return chunks
 
 
 def _ssl_pretrain(
@@ -489,7 +593,8 @@ def train_v4_single_seed(
     ssl_batch_size: int = 256,
 ) -> tuple[PDFTransGraphV4, dict[str, Any]]:
     set_all_seeds(seed)
-    options, monotonic = ABLATIONS[arm]
+    options, monotonic = ARM_SPECS[arm]
+    is_v4_1 = arm == V4_1_MODEL
     cfg = TransGraphV4Config(tab_dim=tab.shape[1], **options)
     model = PDFTransGraphV4(cfg).to(device)
     ssl_history = _ssl_pretrain(
@@ -529,8 +634,23 @@ def train_v4_single_seed(
         [i for i in donors if int(np.isin(graphs[int(i)][1], [2, 6, 8]).sum()) >= 50],
         dtype=np.int64,
     )
+    benign_node_pool = np.empty((0, 23), dtype=np.float32)
+    if is_v4_1:
+        pool_chunks = []
+        for idx_tr in train_rows:
+            if corpus.labels[idx_tr] != 0 or graphs[int(idx_tr)] is None:
+                continue
+            g_tr = graphs[int(idx_tr)]
+            fs_nodes = g_tr[1] == 7
+            if fs_nodes.any():
+                pool_chunks.append(g_tr[0][fs_nodes])
+        if not pool_chunks:
+            raise ValueError("empty_train_benign_filespec_pool")
+        benign_node_pool = np.concatenate(pool_chunks, axis=0).astype(np.float32, copy=True)
 
     best_score, best_epoch, best_state = -np.inf, 0, None
+    legacy_best_score, legacy_best_epoch = -np.inf, 0
+    best_val_bce = float("nan")
     select_y = corpus.labels[select_rows]
     select_bc = corpus.is_bc[select_rows]
     select_supp_neg = np.asarray(
@@ -577,6 +697,7 @@ def train_v4_single_seed(
     )
     global_step = 0
     logical_bsz = max(batch_size, 256)
+    att_counts = {"benign": 0, "malicious": 0}
     for epoch in range(epochs):
         model.train()
         perm = rng.permutation(len(train_rows))
@@ -585,51 +706,141 @@ def train_v4_single_seed(
             total_m = float(len(logical_pos))
             opt.zero_grad(set_to_none=True)
             logical_teacher_parts: list[tuple[np.ndarray, torch.Tensor, torch.Tensor]] = []
-            for positions in _split_logical_batch_into_microbatches(logical_pos, train_node_counts):
-                scale = float(len(positions)) / total_m
-                batch = train_rows[positions]
-                y = _tensor(corpus.labels[batch].astype(np.float32), device)
-                w = _tensor(weights[positions], device)
-                g = [graphs[i] for i in batch]
-                ir_c, active_c = ir[batch], active[batch]
-                g_c = build_padded_graph_tensors(g, device)
-                clean = (_tensor(tab[batch], device), _tensor(ir_c, device), _tensor(active_c, device), *g_c)
+            if is_v4_1:
+                logical_batch = train_rows[logical_pos]
+                logical_g = [graphs[i] for i in logical_batch]
+                pert_all, ir_all, act_all, graphs_all, att_all = format_view(
+                    corpus.raw_73[logical_batch],
+                    np.ones(len(logical_batch), dtype=bool),
+                    ir[logical_batch],
+                    active[logical_batch],
+                    logical_g,
+                    rng,
+                    drop_prob=0.0,
+                    attach_aug_prob=0.12,
+                    filespec_pool=benign_node_pool,
+                    return_att_mask=True,
+                )
+                tab_all, _, _, _ = slice_regime_inputs(*transform.transform(pert_all), "regime_b")
+                total_attached = int(att_all.sum())
+                if total_attached > 0:
+                    lbl_all = corpus.labels[logical_batch]
+                    att_counts["benign"] += int((att_all & (lbl_all == 0)).sum())
+                    att_counts["malicious"] += int((att_all & (lbl_all == 1)).sum())
+                t_logits_all = torch.empty((len(logical_pos),), device=device, dtype=torch.float32)
+                t_g_all = torch.empty((len(logical_pos),), device=device, dtype=torch.float32)
+                local_order = _split_logical_batch_into_microbatches(
+                    np.arange(len(logical_pos), dtype=np.int64),
+                    train_node_counts[logical_pos],
+                    max_small_step=48,
+                )
                 with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                    t_out = ema(*clean)
-                    teacher_logits = t_out["logits"].float()
-                    teacher_g_logits = t_out["graph_aux_logits"].float()
-                    teacher = teacher_logits.sigmoid()
-                logical_teacher_parts.append((positions, teacher_logits, teacher_g_logits))
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                    perturbed, ir_p, active_p, graphs_p = format_view(
-                        corpus.raw_73[batch],
-                        np.ones(len(batch), dtype=bool),
-                        ir_c,
-                        active_c,
-                        g,
-                        rng,
-                        drop_prob=0.0,
-                        attach_aug_prob=0.12,
-                    )
-                    tab_p, _, _, _ = slice_regime_inputs(*transform.transform(perturbed), "regime_b")
-                    g_p = g_c if graphs_p is g else build_padded_graph_tensors(graphs_p, device)
-                    out = model(_tensor(tab_p, device), _tensor(ir_p, device), _tensor(active_p, device), *g_p)
-                    loss = _weighted_bce(out["logits"], y, w)
-                    aux_loss = 0.35 * _weighted_bce(out["tab_aux_logits"], y, w)
-                    if cfg.enable_graph:
-                        present = g_p[3].any(dim=1)
-                        if present.any():
-                            aux_loss = aux_loss + 0.35 * _weighted_bce(
-                                out["graph_aux_logits"][present], y[present], w[present]
-                            )
-                    if cfg.enable_action_ir:
-                        present = _tensor(active_p, device)
-                        if present.any():
-                            aux_loss = aux_loss + 0.35 * _weighted_bce(
-                                out["ir_aux_logits"][present], y[present], w[present]
-                            )
-                    loss = loss + aux_loss + 0.50 * F.mse_loss(out["logits"].float().sigmoid(), teacher)
-                (loss * scale).backward()
+                    for loc in local_order:
+                        b_loc = logical_batch[loc]
+                        g_loc = [logical_g[int(j)] for j in loc]
+                        g_c_loc = build_padded_graph_tensors(g_loc, device)
+                        t_out = ema(
+                            _tensor(tab[b_loc], device),
+                            _tensor(ir[b_loc], device),
+                            _tensor(active[b_loc], device),
+                            *g_c_loc,
+                        )
+                        loc_t = _tensor(loc, device)
+                        t_logits_all[loc_t] = t_out["logits"].float()
+                        t_g_all[loc_t] = t_out["graph_aux_logits"].float()
+                logical_teacher_parts.append((logical_pos, t_logits_all, t_g_all))
+                t_prob_all = t_logits_all.sigmoid()
+                y_all = _tensor(corpus.labels[logical_batch].astype(np.float32), device)
+                w_all = _tensor(weights[logical_pos], device)
+                for local_idx in rechunk_post_aug_indices(logical_g, graphs_all):
+                    sub_scale = float(len(local_idx)) / total_m
+                    idx_t = _tensor(local_idx, device)
+                    g_p_sub = build_padded_graph_tensors([graphs_all[int(j)] for j in local_idx], device)
+                    y_sub, w_sub = y_all[idx_t], w_all[idx_t]
+                    t_g_sub, t_prob_sub = t_g_all[idx_t], t_prob_all[idx_t]
+                    att_sub = att_all[local_idx]
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                        out = model(
+                            _tensor(tab_all[local_idx], device),
+                            _tensor(ir_all[local_idx], device),
+                            _tensor(act_all[local_idx], device),
+                            *g_p_sub,
+                        )
+                        loss = _weighted_bce(out["logits"], y_sub, w_sub)
+                        aux_loss = 0.35 * _weighted_bce(out["tab_aux_logits"], y_sub, w_sub)
+                        if cfg.enable_graph:
+                            present = g_p_sub[3].any(dim=1)
+                            if present.any():
+                                aux_loss = aux_loss + 0.35 * _weighted_bce(
+                                    out["graph_aux_logits"][present], y_sub[present], w_sub[present]
+                                )
+                        if cfg.enable_action_ir:
+                            present = _tensor(act_all[local_idx], device)
+                            if present.any():
+                                aux_loss = aux_loss + 0.35 * _weighted_bce(
+                                    out["ir_aux_logits"][present], y_sub[present], w_sub[present]
+                                )
+                        base_step_loss = (
+                            loss + aux_loss + 0.50 * F.mse_loss(out["logits"].float().sigmoid(), t_prob_sub)
+                        ) * sub_scale
+                        if total_attached > 0 and cfg.enable_graph and att_sub.any():
+                            att_t = _tensor(att_sub, device)
+                            g_cons_sum = (
+                                (out["graph_aux_logits"][att_t].float().sigmoid() - t_g_sub[att_t].sigmoid()) ** 2
+                            ).sum()
+                            base_step_loss = base_step_loss + (0.25 / float(total_attached)) * g_cons_sum
+                    base_step_loss.backward()
+            else:
+                for positions in _split_logical_batch_into_microbatches(
+                    logical_pos, train_node_counts, max_small_step=128
+                ):
+                    sub_scale = float(len(positions)) / total_m
+                    batch = train_rows[positions]
+                    y = _tensor(corpus.labels[batch].astype(np.float32), device)
+                    w = _tensor(weights[positions], device)
+                    g = [graphs[i] for i in batch]
+                    ir_c, active_c = ir[batch], active[batch]
+                    g_c = build_padded_graph_tensors(g, device)
+                    clean = (_tensor(tab[batch], device), _tensor(ir_c, device), _tensor(active_c, device), *g_c)
+                    with (
+                        torch.no_grad(),
+                        torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"),
+                    ):
+                        t_out = ema(*clean)
+                        teacher_logits = t_out["logits"].float()
+                        teacher_g_logits = t_out["graph_aux_logits"].float()
+                        teacher = teacher_logits.sigmoid()
+                    logical_teacher_parts.append((positions, teacher_logits, teacher_g_logits))
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                        perturbed, ir_p, active_p, graphs_p = format_view(
+                            corpus.raw_73[batch],
+                            np.ones(len(batch), dtype=bool),
+                            ir_c,
+                            active_c,
+                            g,
+                            rng,
+                            drop_prob=0.0,
+                            attach_aug_prob=0.12,
+                        )
+                        tab_p, _, _, _ = slice_regime_inputs(*transform.transform(perturbed), "regime_b")
+                        g_p = g_c if graphs_p is g else build_padded_graph_tensors(graphs_p, device)
+                        out = model(_tensor(tab_p, device), _tensor(ir_p, device), _tensor(active_p, device), *g_p)
+                        loss = _weighted_bce(out["logits"], y, w)
+                        aux_loss = 0.35 * _weighted_bce(out["tab_aux_logits"], y, w)
+                        if cfg.enable_graph:
+                            present = g_p[3].any(dim=1)
+                            if present.any():
+                                aux_loss = aux_loss + 0.35 * _weighted_bce(
+                                    out["graph_aux_logits"][present], y[present], w[present]
+                                )
+                        if cfg.enable_action_ir:
+                            present = _tensor(active_p, device)
+                            if present.any():
+                                aux_loss = aux_loss + 0.35 * _weighted_bce(
+                                    out["ir_aux_logits"][present], y[present], w[present]
+                                )
+                        loss = loss + aux_loss + 0.50 * F.mse_loss(out["logits"].float().sigmoid(), teacher)
+                    (loss * sub_scale).backward()
             if len(donors):
                 cat_pos = np.concatenate([p for p, _, _ in logical_teacher_parts])
                 cat_t_logits = torch.cat([tl for _, tl, _ in logical_teacher_parts], dim=0)
@@ -658,18 +869,27 @@ def train_v4_single_seed(
         sched.step()
         logits, _ = predict_v4_logits(ema, graphs, ir, active, tab, select_rows, device)
         val_probs = apply_temperature(logits, 1.0)
-        all_ap = float(average_precision_score(select_y, val_probs))
-        bc_ap = float(average_precision_score(select_y[select_bc], val_probs[select_bc]))
-        supp_fp_pen = float((val_probs[select_supp_neg] >= 0.50).mean()) if select_supp_neg.any() else 0.0
         graft_drop_pen = 0.0
         if monotonic and val_graft_raw is not None and val_graft_graphs is not None and len(val_graft_pos) > 0:
             vg_probs = apply_temperature(
                 predict_v4_custom(ema, transform, val_graft_raw, val_graft_graphs, device)[0], 1.0
             )
             graft_drop_pen = float(np.maximum(0.0, val_probs[val_graft_pos] - vg_probs).mean())
-        score = 0.60 * bc_ap + 0.40 * all_ap - 0.01 * supp_fp_pen - 0.015 * graft_drop_pen
+        if is_v4_1:
+            legacy_score, val_bce = compute_val_select_score(
+                logits, select_y, select_bc, select_supp_neg, graft_drop_pen=graft_drop_pen, bce_weight=0.0
+            )
+            if legacy_score > legacy_best_score:
+                legacy_best_score, legacy_best_epoch = legacy_score, epoch + 1
+            score = legacy_score - 0.05 * val_bce
+        else:
+            all_ap = float(average_precision_score(select_y, val_probs))
+            bc_ap = float(average_precision_score(select_y[select_bc], val_probs[select_bc]))
+            supp_fp_pen = float((val_probs[select_supp_neg] >= 0.50).mean()) if select_supp_neg.any() else 0.0
+            score = 0.60 * bc_ap + 0.40 * all_ap - 0.01 * supp_fp_pen - 0.015 * graft_drop_pen
+            val_bce = float("nan")
         if score > best_score:
-            best_score, best_epoch = score, epoch + 1
+            best_score, best_epoch, best_val_bce = score, epoch + 1, val_bce
             best_state = {k: v.detach().cpu().clone() for k, v in ema.state_dict().items()}
     ema.load_state_dict(best_state)
     if device.type == "cuda":
@@ -681,7 +901,41 @@ def train_v4_single_seed(
         "ssl_history": ssl_history,
         "enable_graft_aug": True,
         "enable_monotonic_penalty": monotonic,
+        **(
+            {
+                "val_select_bce_at_best_epoch": best_val_bce,
+                "legacy_selector_best_epoch": legacy_best_epoch,
+                "realized_filespec_attachments": att_counts,
+                "filespec_pool_size": int(len(benign_node_pool)),
+            }
+            if is_v4_1
+            else {}
+        ),
     }
+
+
+def compute_val_select_score(
+    logits: np.ndarray,
+    select_y: np.ndarray,
+    select_bc: np.ndarray,
+    select_supp_neg: np.ndarray,
+    *,
+    graft_drop_pen: float = 0.0,
+    bce_weight: float = 0.0,
+) -> tuple[float, float]:
+    """Compute Val_Select checkpoint selection score and unweighted Val_Select BCE."""
+    val_probs = apply_temperature(logits, 1.0)
+    all_ap = float(average_precision_score(select_y, val_probs))
+    bc_ap = float(average_precision_score(select_y[select_bc], val_probs[select_bc]))
+    supp_fp_pen = float((val_probs[select_supp_neg] >= 0.50).mean()) if select_supp_neg.any() else 0.0
+    val_bce = float(
+        F.binary_cross_entropy_with_logits(
+            torch.from_numpy(np.asarray(logits, dtype=np.float32)),
+            torch.from_numpy(np.asarray(select_y, dtype=np.float32)),
+        ).item()
+    )
+    score = 0.60 * bc_ap + 0.40 * all_ap - 0.01 * supp_fp_pen - 0.015 * graft_drop_pen - bce_weight * val_bce
+    return score, val_bce
 
 
 def benign_fpr(labels: np.ndarray, probabilities: np.ndarray, threshold: float) -> float:
@@ -796,18 +1050,24 @@ def load_run_seed42(
     run: Path | None,
     device: torch.device,
     artifact_dir: Path | None = None,
+    *,
+    arm: str = FULL_MODEL,
 ) -> tuple[Path, dict, PDFTransGraphV4, RobustTransform, dict]:
     if run is None:
-        run = REPO / (OFFLINE / "current_transgraph_v4_run.txt").read_text(encoding="utf-8").strip()
+        pointer = "current_transgraph_v4_1_run.txt" if arm == V4_1_MODEL else "current_transgraph_v4_run.txt"
+        run = REPO / (OFFLINE / pointer).read_text(encoding="utf-8").strip()
     metrics = read_json(run / "metrics.json")
     methodology = read_json(run / "locked_methodology.json", metrics["locked_methodology_sha256"])
     checkpoint = read_json(run / "checkpoint_lock.json", metrics["checkpoint_lock_sha256"])
     if checkpoint["locked_methodology_sha256"] != metrics["locked_methodology_sha256"]:
         raise ValueError("checkpoint_methodology_mismatch")
-    seed = next((r for r in checkpoint["arms"][FULL_MODEL] if r["seed"] == 42), None)
+    if arm not in checkpoint["arms"]:
+        raise ValueError(f"locked_arm_missing:{arm}")
+    seed = next((r for r in checkpoint["arms"][arm] if r["seed"] == 42), None)
     if seed is None:
         raise ValueError("locked_seed_42_missing")
-    if seed["weights_file"] != "v4_seed42.npz" or seed["scaler_file"] != "robust_transform_seed42.npz":
+    expected_prefix = "v4" if arm == FULL_MODEL else ("v4_1" if arm == V4_1_MODEL else arm)
+    if seed["weights_file"] != f"{expected_prefix}_seed42.npz" or seed["scaler_file"] != "robust_transform_seed42.npz":
         raise ValueError("unexpected_seed_42_artifact_names")
     model, transform = load_checkpoint(artifact_dir or REPO / metrics["artifact_directory"], seed, device)
     return run, seed, model, transform, methodology
@@ -817,6 +1077,7 @@ def main() -> None:
     from scripts.lab.score_v4_subset_b import DEFAULT_EXPORT, DEFAULT_REFERENCE, load_subset, score_tracks
 
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--primary-arm", choices=(FULL_MODEL, V4_1_MODEL), default=FULL_MODEL)
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44, 45, 46])
     parser.add_argument("--epochs", type=int, default=24)
     parser.add_argument("--batch-size", type=int, default=128)
@@ -831,11 +1092,15 @@ def main() -> None:
     if len(set(args.seeds)) != len(args.seeds) or len(set(args.ablation_seeds)) != len(args.ablation_seeds):
         parser.error("seed lists must contain unique seeds")
 
+    primary_arm = args.primary_arm
+    namespace = "transgraph_v4_1" if primary_arm == V4_1_MODEL else "transgraph_v4"
+    pointer_name = "current_transgraph_v4_1_run.txt" if primary_arm == V4_1_MODEL else "current_transgraph_v4_run.txt"
+
     git_rev = subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], cwd=REPO, text=True).strip()
     now = datetime.now(timezone.utc)
     run_id = args.resume_run_id or f"run_{now:%Y%m%dT%H%M%S%fZ}_{git_rev}"
-    exp_dir = REPO / "reports/experiments/transgraph_v4" / run_id
-    art_dir = POOL_ROOT / "transgraph_v4" / run_id
+    exp_dir = REPO / "reports/experiments" / namespace / run_id
+    art_dir = POOL_ROOT / namespace / run_id
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.set_num_threads(min(torch.get_num_threads(), 4))
     pool = DEFAULT_POOL if DEFAULT_POOL.is_file() else POOL_ROOT / "pooled.jsonl.gz"
@@ -885,10 +1150,46 @@ def main() -> None:
     graphs, ir, active = precompute_corpus(corpus)
     transform = RobustTransform.fit(corpus.raw_73[train], roles=["train"] * int(train.sum()))
     tab, _, _, _ = slice_regime_inputs(*transform.transform(corpus.raw_73), "regime_b")
+    methodology = exp_dir / "locked_methodology.json"
+    partial_path = exp_dir / "partial_seed_records.json"
+    if primary_arm == V4_1_MODEL and args.resume_run_id:
+        if (exp_dir / "checkpoint_lock.json").exists() or (exp_dir / "metrics.json").exists():
+            raise ValueError(f"cannot_resume_completed_run:{exp_dir.name}")
+        if partial_path.is_file() and not methodology.is_file():
+            raise ValueError(f"resume_missing_methodology_lock:{exp_dir.name}")
     exp_dir.mkdir(parents=True, exist_ok=bool(args.resume_run_id))
     art_dir.mkdir(parents=True, exist_ok=bool(args.resume_run_id))
-    methodology = exp_dir / "locked_methodology.json"
-    if not methodology.exists():
+    expected_selection = (
+        "EMA: 0.60 * AP(bounded_complete) + 0.40 * AP(all) - 0.01 * supplement_fpr "
+        "- 0.015 * graft_drop_pen - 0.05 * val_select_bce on Val_Select"
+        if primary_arm == V4_1_MODEL
+        else "EMA: 0.60 * AP(bounded_complete) + 0.40 * AP(all) - 0.01 * supplement_fpr on Val_Select"
+    )
+    arg_snapshot = {
+        k: (str(v) if isinstance(v, Path) else v)
+        for k, v in vars(args).items()
+        if k != "resume_run_id" and (primary_arm != FULL_MODEL or k != "primary_arm")
+    }
+    if methodology.exists():
+        if primary_arm == V4_1_MODEL:
+            locked_doc = read_json(methodology)
+            check_keys = (
+                "primary_arm",
+                "epochs",
+                "ssl_epochs",
+                "batch_size",
+                "ssl_batch_size",
+                "seeds",
+                "ablation_seeds",
+                "run_ablations",
+            )
+            if (
+                locked_doc.get("selection") != expected_selection
+                or locked_doc.get("inputs_sha256") != hashes
+                or any(locked_doc.get(k) != arg_snapshot.get(k) for k in check_keys)
+            ):
+                raise ValueError(f"resume_methodology_mismatch:{exp_dir.name}")
+    else:
         write_json(
             methodology,
             {
@@ -897,7 +1198,7 @@ def main() -> None:
                 "device": str(device),
                 "program_sha256": digest(Path(__file__)),
                 "inputs_sha256": hashes,
-                **{k: v for k, v in vars(args).items() if k != "resume_run_id"},
+                **arg_snapshot,
                 "regression_provenance": REGRESSION_DISCLOSURE,
                 "scaler_partition": "scoreable train including benign supplement",
                 "ssl_partition": "scoreable train including unlabeled and benign supplement rows",
@@ -906,15 +1207,14 @@ def main() -> None:
                 "supervised_rows": len(train_rows),
                 "val_select_rows": len(select_rows),
                 "val_calib_rows": len(calib_rows),
-                "selection": "EMA: 0.60 * AP(bounded_complete) + 0.40 * AP(all) - 0.01 * supplement_fpr on Val_Select",
+                "selection": expected_selection,
                 "calibration": "Val_Calib only, temperature and widest macro-F1 plateau (tol=0.001) within (0, 0.50]",
             },
         )
 
-    schedule = {FULL_MODEL: list(dict.fromkeys(args.seeds + (args.ablation_seeds if args.run_ablations else [])))}
+    schedule = {primary_arm: list(dict.fromkeys(args.seeds + (args.ablation_seeds if args.run_ablations else [])))}
     if args.run_ablations:
-        schedule.update({arm: args.ablation_seeds for arm in ABLATIONS if arm != FULL_MODEL})
-    partial_path = exp_dir / "partial_seed_records.json"
+        schedule.update({arm: args.ablation_seeds for arm in ABLATIONS if arm != primary_arm})
     cached_partial: dict[str, dict[str, dict]] = read_json(partial_path) if partial_path.is_file() else {}
     records: dict[str, dict[int, dict]] = {}
     cal_y = corpus.labels[calib_rows]
@@ -947,7 +1247,7 @@ def main() -> None:
                 ssl_epochs=args.ssl_epochs,
                 ssl_batch_size=args.ssl_batch_size,
             )
-            prefix = "v4" if arm == FULL_MODEL else arm
+            prefix = "v4" if arm == FULL_MODEL else ("v4_1" if arm == V4_1_MODEL else arm)
             weights = art_dir / f"{prefix}_seed{seed}.npz"
             config = art_dir / (
                 f"{prefix}_config.json"
@@ -1027,7 +1327,7 @@ def main() -> None:
                     "pad_dilute_recall": float((pad_probs >= threshold).mean()),
                 }
             )
-    per_seed_results = [records[FULL_MODEL][seed] for seed in args.seeds]
+    per_seed_results = [records[primary_arm][seed] for seed in args.seeds]
     canonical = next((r for r in per_seed_results if r["seed"] == 42), per_seed_results[0])
     ood_model, ood_transform = load_checkpoint(art_dir, canonical, device)
     ood_tracks = score_tracks(ood_model, ood_transform, canonical, ood_inputs, device)
@@ -1039,25 +1339,25 @@ def main() -> None:
         }
         for key in summaries[0]
     }
-    write_json(
-        exp_dir / "metrics.json",
-        {
-            "run_directory": exp_dir.relative_to(REPO).as_posix(),
-            "artifact_directory": art_dir.relative_to(REPO).as_posix(),
-            "locked_methodology_sha256": digest(methodology),
-            "checkpoint_lock_sha256": digest(checkpoint),
-            "canonical_seed": canonical["seed"],
-            "seeds": per_seed_results,
-            "summary": summary,
-            "comparison_vs_locked_v3_2b": compare_locked_v3(per_seed_results),
-            "prospective_subset_b": {"seed": canonical["seed"], "tracks": ood_tracks},
-            "ablations": {arm: [records[arm][seed] for seed in args.ablation_seeds] for arm in ABLATIONS}
-            if args.run_ablations
-            else {},
-        },
-    )
-    (OFFLINE / "current_transgraph_v4_run.txt").write_text(exp_dir.relative_to(REPO).as_posix(), encoding="utf-8")
-    print("Saved TransGraph v4 metrics:", exp_dir / "metrics.json")
+    metrics_payload = {
+        **({"primary_arm": primary_arm} if primary_arm != FULL_MODEL else {}),
+        "run_directory": exp_dir.relative_to(REPO).as_posix(),
+        "artifact_directory": art_dir.relative_to(REPO).as_posix(),
+        "locked_methodology_sha256": digest(methodology),
+        "checkpoint_lock_sha256": digest(checkpoint),
+        "canonical_seed": canonical["seed"],
+        "seeds": per_seed_results,
+        "summary": summary,
+        "comparison_vs_locked_v3_2b": compare_locked_v3(per_seed_results),
+        "prospective_subset_b": {"seed": canonical["seed"], "tracks": ood_tracks},
+        "ablations": {arm: [records[arm][seed] for seed in args.ablation_seeds] for arm in ABLATIONS if arm in records}
+        if args.run_ablations
+        else {},
+    }
+    write_json(exp_dir / "metrics.json", metrics_payload)
+    if primary_arm != V4_1_MODEL or 42 in args.seeds:
+        (OFFLINE / pointer_name).write_text(exp_dir.relative_to(REPO).as_posix(), encoding="utf-8")
+    print(f"Saved {primary_arm} metrics:", exp_dir / "metrics.json")
 
 
 if __name__ == "__main__":

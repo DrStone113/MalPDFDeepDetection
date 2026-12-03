@@ -104,9 +104,15 @@ def _latest_metrics_rel(root: Path, exp_subdir: str) -> str | None:
 
 def _build_phase2_bundle(root: Path, tables: Path) -> tuple[list[Path], list[str], str]:
     v4_contract_rel = "configs/transgraph_v4_contract.json"
+    v4_1_rel = ""
     if (root / v4_contract_rel).is_file():
         v4_contract = _read_json(root, v4_contract_rel)
-        v4_rel = f"reports/experiments/transgraph_v4/{v4_contract['source_run']}/metrics.json"
+        base_v4_run = str(v4_contract.get("baseline_5seed_v4_0_run") or v4_contract["source_run"])
+        v4_rel = f"reports/experiments/transgraph_v4/{base_v4_run}/metrics.json"
+        if v4_contract.get("source_namespace") == "transgraph_v4_1":
+            cand_v41_rel = f"reports/experiments/transgraph_v4_1/{v4_contract['source_run']}/metrics.json"
+            if (root / cand_v41_rel).is_file():
+                v4_1_rel = cand_v41_rel
         sub_rel = f"reports/experiments/transgraph_v4_subset_b/{v4_contract['subset_b_run']}/metrics.json"
         att_rel = f"reports/experiments/problem_space_adaptive_attack/{v4_contract['adaptive_attack_run']}/metrics.json"
         conf_rel = f"reports/experiments/mondrian_conformal_v4/{v4_contract['conformal_run']}/metrics.json"
@@ -128,6 +134,8 @@ def _build_phase2_bundle(root: Path, tables: Path) -> tuple[list[Path], list[str
     att_doc = _read_json(root, att_rel)
     conf_doc = _read_json(root, conf_rel)
     phase2_sources = [v4_rel, sub_rel, att_rel, conf_rel]
+    if v4_1_rel:
+        phase2_sources.append(v4_1_rel)
     if (root / v4_contract_rel).is_file():
         phase2_sources.append(v4_contract_rel)
 
@@ -357,7 +365,17 @@ def _build_phase2_bundle(root: Path, tables: Path) -> tuple[list[Path], list[str
         + f"\n\n**Measured (Mondrian Inductive Conformal Evaluator, `Val_Calib` `alpha=0.01`, `{conf_rel}`):**\n"
         f"- `Test_Internal` (`2,027`): `{float(test_conf['coverage']['overall']) * 100:.2f}%` overall coverage (`{float(test_conf['coverage']['benign']) * 100:.2f}%` benign, `{float(test_conf['coverage']['malicious']) * 100:.2f}%` malicious), **`{float(test_conf['singleton_accuracy']) * 100:.2f}%` singleton accuracy** (`{test_conf['singleton_count']}` singletons).\n"
         f"- Subset B Track B-v2: **`{b_conf['state_counts'].get('CERTIFIED_BENIGN', 0)}/{b_conf['count']}` `CERTIFIED_BENIGN`** (`0` `CERTIFIED_MALICIOUS`); Track C1-v2: `{c_conf['state_counts'].get('CERTIFIED_BENIGN', 0)}/{c_conf['count']}` `CERTIFIED_BENIGN`, `0` `CERTIFIED_MALICIOUS`.\n\n"
-        "**Boundary:** `Test_Internal`, `Phase 2 Byte Stress`, and `Subset B` reuse established study cohorts with SHA-256-screened split hygiene and are reported with explicit retrospective cohort regression provenance; no live PDF detonation or sandbox execution was performed.\n"
+        + (
+            (
+                lambda s41: (
+                    f"**Promoted Runtime Checkpoint (`PDF-TransGraph v4.1`, Seed `42`, `{v4_1_rel}`):**\n"
+                    f"- `Test_Internal` All (`n=2,027`): PR-AUC `{_format(s41['test_all']['pr_auc'])}`, F1-macro `{_format(s41['test_all']['thr_f1_macro']['f1_macro'])}` (`0` FP, `1` FN, `temperature={_format(s41['temperature'])}`, `decision_threshold={_format(s41['thresholds']['thr_val_calib'])}`).\n\n"
+                )
+            )(_read_json(root, v4_1_rel)["seeds"][0])
+            if v4_1_rel
+            else ""
+        )
+        + "**Boundary:** `Test_Internal`, `Phase 2 Byte Stress`, and `Subset B` reuse established study cohorts with SHA-256-screened split hygiene and are reported with explicit retrospective cohort regression provenance; no live PDF detonation or sandbox execution was performed.\n"
     )
     return extra_tables, phase2_sources, phase2_md
 
