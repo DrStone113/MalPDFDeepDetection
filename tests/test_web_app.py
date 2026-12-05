@@ -77,6 +77,21 @@ def test_index_page_returns_html() -> None:
     assert client.get("/assets/dashboard-app.js").headers.get("cache-control") == "no-cache"
 
 
+def test_morphicons_asset_and_brand_shield_contract() -> None:
+    assert "/assets/morphicons-2.0.2.min.js" in STATIC_ASSETS
+    morph_res = client.get("/assets/morphicons-2.0.2.min.js")
+    assert morph_res.status_code == 200
+    assert "immutable" in morph_res.headers.get("cache-control", "")
+    assert "MIT License" in morph_res.text
+    assert "innerHTML" not in morph_res.text
+    assert 'createElement("script")' not in morph_res.text
+    assert "import(" not in morph_res.text
+
+    html = client.get("/").text
+    assert '<morph-icon id="brand-shield-icon"' in html
+    assert 'id="btn-toggle-analyzers-icon"' in html
+
+
 def test_health_endpoint() -> None:
     response = client.get("/api/health")
     assert response.status_code == 200

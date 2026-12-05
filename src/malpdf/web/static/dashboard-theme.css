@@ -1064,6 +1064,22 @@ body {
   forced-color-adjust: none;
 }
 
+.material-symbols-outlined[data-morph-ready]::before {
+  content: none;
+}
+
+:where(.material-symbols-outlined > svg, morph-icon > svg:not([class*="w-"])) {
+  width: 1em;
+  height: 1em;
+}
+
+.material-symbols-outlined > svg,
+morph-icon > svg {
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+
 .material-symbols-outlined.animate-spin {
   animation: dashboard-icon-spin 1s linear infinite;
 }
@@ -1346,6 +1362,21 @@ th[aria-sort="ascending"] .sort-indicator {
 th[aria-sort="descending"] .sort-indicator {
   color: var(--accent-primary);
   mask-image: var(--icon-arrow_downward);
+}
+
+th[aria-sort] .sort-indicator[data-morph-ready],
+th .sort-indicator[data-morph-ready],
+.sort-indicator[data-morph-ready] {
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+}
+
+.sort-indicator > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  display: block;
+  pointer-events: none;
 }
 
 @container (width < 560px) {

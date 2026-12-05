@@ -30,6 +30,11 @@ def _inline_core_module() -> str:
     return re.sub(r"^export\s+", "", source, flags=re.MULTILINE)
 
 
+def _inline_morphicons_module() -> str:
+    source = (STATIC_DIR / "morphicons-2.0.2.min.js").read_text(encoding="utf-8")
+    return re.sub(r"^export\s+", "", source, flags=re.MULTILINE)
+
+
 def test_browser_template_contains_no_provider_credentials() -> None:
     template_source = TEMPLATE_PATH.read_text(encoding="utf-8")
     assert re.search(r"\bon(?:click|change|keydown|keyup|input|submit|focus|blur)\s*=", template_source) is None
@@ -141,9 +146,7 @@ def test_mail_result_uses_gateway_outcome_and_source(tmp_path, action, attachmen
     attributes = _browser_attributes(tmp_path, page)
     assert attributes.get("data-review-badge") == expected
     assert attributes.get("data-review-download-hidden") == hidden
-    assert attributes.get("data-review-sender") == (
-        "Tạo từ PDF" if source == "generated_from_pdf" else data["sender"]
-    )
+    assert attributes.get("data-review-sender") == ("Tạo từ PDF" if source == "generated_from_pdf" else data["sender"])
     if action == "QUARANTINED_ATTACHMENT":
         assert "Đã làm sạch 1 tệp" in attributes["data-review-threats"]
 
@@ -315,3 +318,107 @@ section.dispatchEvent(new ContentVisibilityAutoStateChangeEvent(eventName, { ski
     assert json.loads(attributes["data-highlight-nodes"]) == [3, 3]
     assert attributes["data-highlight-text"] == "alert"
     assert attributes["data-visibility-skipped"] == "true"
+
+
+def test_morphicons_svg_morphing_sort_reset_and_reduced_motion_in_real_browser(tmp_path: Path) -> None:
+    theme = (STATIC_DIR / "dashboard-theme.css").read_text(encoding="utf-8")
+    app_source = (STATIC_DIR / "dashboard-app.js").read_text(encoding="utf-8")
+    paths_start = app_source.index("const MORPH_ICON_PATHS = {")
+    paths_end = app_source.index("function syncBrandShieldTone(")
+    sort_start = app_source.index("const tableCollator =")
+    sort_end = app_source.index("function resortActiveTable(")
+    page = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta http-equiv="Content-Security-Policy" '
+        "content=\"require-trusted-types-for 'script'; trusted-types malpdf-html malpdf-script-url dompurify;\">"
+        "<style>"
+        + theme
+        + """</style></head><body>
+<morph-icon id="brand-shield-icon" reduced-motion="user" stroke-width="1.8">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zm-4 9 3 3 5-6"/></svg>
+</morph-icon>
+<span id="theme-toggle-icon" class="material-symbols-outlined" data-icon="dark_mode"></span>
+<span id="rm-icon" class="material-symbols-outlined" data-icon="shield"></span>
+<p id="table-sort-status"></p>
+<table id="demo-table">
+  <thead><tr>
+    <th id="th-a" data-col-label="Cột A"><button type="button"><span class="sort-indicator"></span></button></th>
+    <th id="th-b" data-col-label="Cột B"><button type="button"><span class="sort-indicator"></span></button></th>
+  </tr></thead>
+  <tbody><tr><td>B</td><td>2</td></tr><tr><td>A</td><td>1</td></tr></tbody>
+</table>
+<script>
+const root = document.documentElement;
+window.addEventListener("error", (e) => { root.dataset.runtimeError = String(e.message || true); });
+let rafTs = 0;
+window.requestAnimationFrame = (cb) => setTimeout(() => cb((rafTs += 16.67)), 16);
+window.cancelAnimationFrame = (id) => clearTimeout(id);
+"""
+        + _inline_morphicons_module()
+        + "\n"
+        + _inline_core_module()
+        + "\n"
+        + app_source[paths_start:paths_end]
+        + "\n"
+        + app_source[sort_start:sort_end]
+        + """
+initTrustedTypes();
+defineMorphIcon();
+registerMorphIconsRuntime({ createMorph, iconPaths: MORPH_ICON_PATHS });
+
+const themeIcon = document.getElementById("theme-toggle-icon");
+setIcon(themeIcon, "dark_mode", { animate: false });
+const beforeContent = getComputedStyle(themeIcon, "::before").content;
+const darkD = themeIcon.querySelector("path")?.getAttribute("d") || "";
+let midFlightD = "";
+setIcon(themeIcon, "light_mode");
+setTimeout(() => {
+  midFlightD = themeIcon.querySelector("path")?.getAttribute("d") || "";
+}, 48);
+
+const indA = document.querySelector("#th-a .sort-indicator");
+const indB = document.querySelector("#th-b .sort-indicator");
+setIcon(indA, "swap_vert", { animate: false });
+setIcon(indB, "swap_vert", { animate: false });
+const table = document.getElementById("demo-table");
+sortTableByHeader(table, document.getElementById("th-a"));
+const afterFirstSort = [indA.dataset.icon, indB.dataset.icon, getComputedStyle(indA).maskImage];
+sortTableByHeader(table, document.getElementById("th-b"));
+const afterSecondSort = [indA.dataset.icon, indB.dataset.icon];
+
+setTimeout(() => {
+  const lightD = themeIcon.querySelector("path")?.getAttribute("d") || "";
+  const origMatchMedia = window.matchMedia.bind(window);
+  window.matchMedia = (query) =>
+    query.includes("prefers-reduced-motion")
+      ? { matches: true, media: query, addEventListener() {}, removeEventListener() {} }
+      : origMatchMedia(query);
+
+  const rmIcon = document.getElementById("rm-icon");
+  setIcon(rmIcon, "shield", { animate: false });
+  setIcon(rmIcon, "verified_user");
+  const rmSnapped = rmIcon.querySelector("path")?.getAttribute("d") === canonicalD(MORPH_ICON_PATHS.verified_user);
+
+  const brandShield = document.getElementById("brand-shield-icon");
+  brandShield.morphTo(MORPH_ICON_PATHS.gpp_maybe, "snappy");
+  const shieldSnapped = brandShield.querySelector("path")?.getAttribute("d") === canonicalD(MORPH_ICON_PATHS.gpp_maybe);
+
+  root.dataset.morphCustomElement = String(Boolean(customElements.get("morph-icon")));
+  root.dataset.beforeContent = beforeContent;
+  root.dataset.themeMidFlight = String(Boolean(midFlightD && midFlightD !== darkD && midFlightD !== lightD));
+  root.dataset.themeMorphed = String(Boolean(darkD && lightD && darkD !== lightD && lightD === canonicalD(MORPH_ICON_PATHS.light_mode)));
+  root.dataset.firstSort = JSON.stringify(afterFirstSort);
+  root.dataset.secondSort = JSON.stringify(afterSecondSort);
+  root.dataset.rmSnapped = String(rmSnapped && shieldSnapped);
+}, 800);
+</script></body></html>"""
+    )
+    attributes = _browser_attributes(tmp_path, page)
+    assert "data-runtime-error" not in attributes, attributes.get("data-runtime-error")
+    assert attributes.get("data-morph-custom-element") == "true"
+    assert attributes.get("data-before-content") == "none"
+    assert attributes.get("data-theme-mid-flight") == "true"
+    assert attributes.get("data-theme-morphed") == "true"
+    assert json.loads(attributes["data-first-sort"]) == ["arrow_upward", "swap_vert", "none"]
+    assert json.loads(attributes["data-second-sort"]) == ["swap_vert", "arrow_upward"]
+    assert attributes.get("data-rm-snapped") == "true"

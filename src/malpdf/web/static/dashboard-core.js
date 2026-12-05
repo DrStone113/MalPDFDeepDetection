@@ -74,10 +74,56 @@ export function dom(tag, attrs = {}, ...children) {
   return el;
 }
 
-export function setIcon(el, iconName) {
+const MORPH_SVG_NS = "http://www.w3.org/2000/svg";
+let morphRuntime = null;
+const morphInstances = new WeakMap();
+
+export function registerMorphIconsRuntime(runtime) {
+  morphRuntime = runtime && typeof runtime.createMorph === "function" && runtime.iconPaths ? runtime : null;
+}
+
+export function setIcon(el, iconName, options) {
+  if (!el) return;
+  const prevIcon = el.dataset.icon || "";
   el.dataset.icon = iconName;
-  el.textContent = "";
   el.setAttribute("aria-hidden", "true");
+  const targetPath = morphRuntime?.iconPaths?.[iconName];
+  const entry = morphInstances.get(el);
+  if (!morphRuntime || !targetPath) {
+    entry?.morph.destroy();
+    morphInstances.delete(el);
+    delete el.dataset.morphReady;
+    el.textContent = "";
+    return;
+  }
+  const animate = options?.animate !== false;
+  if (entry && entry.svg.parentNode === el) {
+    el.dataset.morphReady = "true";
+    if (animate) entry.morph.morphTo(targetPath, "snappy");
+    else entry.morph.set(targetPath);
+    return;
+  }
+  entry?.morph.destroy();
+  const doc = el.ownerDocument || document;
+  const svg = doc.createElementNS(MORPH_SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = doc.createElementNS(MORPH_SVG_NS, "path");
+  svg.appendChild(path);
+  const prevPath = prevIcon && prevIcon !== iconName ? morphRuntime.iconPaths[prevIcon] : null;
+  el.replaceChildren(svg);
+  el.dataset.morphReady = "true";
+  const morph = morphRuntime.createMorph(path, prevPath && animate ? prevPath : targetPath, {
+    reducedMotion: "user",
+    strokeWidth: 1.8,
+  });
+  morphInstances.set(el, { svg, path, morph });
+  if (prevPath && animate) morph.morphTo(targetPath, "snappy");
 }
 
 export function icon(name, classes = "") {
@@ -119,7 +165,12 @@ export function syncGraphPopover(open) {
   const toggle = document.getElementById("btn-graph-controls-toggle");
   if (!toggle) return;
   toggle.setAttribute("aria-expanded", String(open));
-  document.getElementById("graph-controls-chevron")?.classList.toggle("rotate-180", open);
+  const chevron = document.getElementById("graph-controls-chevron");
+  if (chevron) {
+    setIcon(chevron, open ? "arrow_upward" : "expand_more");
+    if (chevron.dataset.morphReady) chevron.classList.remove("rotate-180");
+    else chevron.classList.toggle("rotate-180", open);
+  }
   if (open && !CSS.supports("top", "anchor(bottom)")) {
     const popover = document.getElementById("graph-controls-popover");
     const anchor = toggle.getBoundingClientRect();

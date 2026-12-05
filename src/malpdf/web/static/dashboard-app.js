@@ -17,6 +17,7 @@ import {
   mailOutcome,
   mailSenderOrSource,
   prefersReducedMotion,
+  registerMorphIconsRuntime,
   renderEMLInspectionResult,
   scanAssessment,
   setIcon,
@@ -24,6 +25,108 @@ import {
   syncGraphPopover,
   updateTabs,
 } from "./dashboard-core.js";
+import { createMorph, defineMorphIcon } from "./morphicons-2.0.2.min.js";
+
+const MORPH_ICON_PATHS = {
+  account_tree: "M10 3h4v4h-4zM3 17h4v4H3zM10 17h4v4h-4zM17 17h4v4h-4zM12 7v10M5 17v-5h14v5",
+  analytics: "M4 4h16v16H4zM8 16v-3m4 3V8m4 8v-5",
+  animation: "M12 3h7l2 5-2 5h-7L9 8zM5 9l-3 5 3 5h7l3-5",
+  arrow_downward: "M12 4v15m-6-6 6 6 6-6",
+  arrow_forward: "M4 12h15m-6-6 6 6-6 6",
+  arrow_upward: "M12 20V5m-6 6 6-6 6 6",
+  auto_awesome_motion: "M4 8V4h4m8 0h4v4M4 16v4h4m8 0h4v-4M12 7l1.5 3.5L17 12l-3.5 1.5L12 17l-1.5-3.5L7 12l3.5-1.5z",
+  bolt: "M13 2 5 13h6l-1 9 9-12h-6z",
+  check: "m4 12 5 5L20 6",
+  check_circle: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM8 12l3 3 5-6",
+  checklist: "m3 7 2 2 3-4m2 3h11M3 15l2 2 3-4m2 3h11",
+  cleaning_services: "M13 3h3v8h-3zM8 11h10l3 9H3l2-6zM8 17l-1 3m6-3v3m4-3 1 3",
+  close: "m6 6 12 12M18 6 6 18",
+  cloud_done: "M6 18a4 4 0 0 1-1-7.9A6 6 0 0 1 16.5 8a5 5 0 0 1 1.5 10zM9 12l2 2 4-4",
+  cloud_upload: "M6 18a4 4 0 0 1-1-7.9A6 6 0 0 1 16.5 8a5 5 0 0 1 1.5 10M12 19v-8m-3 3 3-3 3 3",
+  compare: "M9 4H4v16h5m6-16h5v16h-5M12 3v18m-5-5 2-3m6-4 3 4",
+  content_cut:
+    "M5.5 4a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zm0 11a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM8 8l12 12M8 16 20 4",
+  dark_mode: "M20.9 14A9 9 0 0 1 10 3.1 9 9 0 1 0 20.9 14Z",
+  description: "M5 3h9l5 5v13H5zM14 3v5h5M8 12h8m-8 4h8",
+  document_scanner: "M3 7V3h4m10 0h4v4M3 17v4h4m10 0h4v-4M8 6h6l2 2v10H8zm2 6h4m-4 3h4",
+  download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
+  error: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 7v6m0 4h.01",
+  expand_more: "m5 9 7 7 7-7",
+  fact_check: "M4 5h16v14H4zM7 9h4m-4 5h4m2-2 2 2 3-4",
+  filter_alt: "M3 4h18l-7 8v6l-4 2v-8z",
+  find_in_page: "M8 21H5V3h9l5 5v3m-5-8v5h5m-1 6a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0zm-1 3 4 4",
+  fit_screen: "M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M7 8h10v8H7z",
+  forum: "M3 4h14v11H7l-4 3zm17 5h1v12l-3-3h-7",
+  forward_to_inbox: "M12 18H3V5h18v7M3 6l9 7 9-7m-6 11h7m-3-3 3 3-3 3",
+  gpp_maybe: "M12 3l8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zm0 5v5m0 3h.01",
+  healing: "m4 9 5-5 11 11-5 5zM9 15l6-6m-4 3h.01m2-2h.01m0 4h.01m2-2h.01",
+  help: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM9 9a3 3 0 1 1 5 2c-1 1-2 1.5-2 3m0 3h.01",
+  help_clinic: "M5 20V7h14v13zM9 7V4h6v3m-3 4v5m-2.5-2.5h5",
+  history: "M3 4v5h5M3.5 9a9 9 0 1 1 .1 6M12 8v5l3 2",
+  hub: "M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0zm4-4V3m0 18v-5m-4-4H3m18 0h-5M12 3h.01m0 18h.01M3 12h.01m18 0h.01",
+  info: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 11v6m0-10h.01",
+  light_mode:
+    "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4",
+  lightbulb: "M9 18v-2a6 6 0 1 1 6 0v2zm1 3h4",
+  lock: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3",
+  manage_search: "M3 6h12M3 10h6m-6 4h5m10 0a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm-1 3 4 4",
+  mark_email_read: "M12 19H3V5h18v8M3 6l9 7 9-7m-6 12 2 2 4-4",
+  memory: "M6 6h12v12H6zM9 9h6v6H9zm0-6v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3",
+  pending: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM8 12h.01m4 0h.01m4 0h.01",
+  picture_as_pdf: "M6 3h8l4 4v14H6zm8 0v4h4M9 16c3-2 4-5 3-6-1-1 0 5 3 6 2 1 1-3-4-1-2 1-3 2-2 1z",
+  progress_activity: "M12 3a9 9 0 1 1-9 9",
+  psychology: "M9 21v-3H5v-4H3l2-4a8 8 0 1 1 11 8v3m-6-10a3 3 0 1 0 6 0 3 3 0 1 0-6 0z",
+  radio_button_unchecked: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
+  receipt_long: "M6 3l2 1.5L10 3l2 1.5L14 3l2 1.5L18 3v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21zM9 8h6m-6 4h6m-6 4h4",
+  refresh: "M20 4v5h-5m5-.5a8 8 0 1 0 0 6.5",
+  restart_alt: "M12 3v5m-3-2 3 2 3-2m-7 1a7.5 7.5 0 1 0 8 0",
+  route: "M6 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm12 12a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM6 8v7a3 3 0 0 0 6 0V9a3 3 0 0 1 6 0v7",
+  schedule: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 6v6l4 2",
+  security_update_warning: "M6 3h12v18H6zM12 7v5m0 3h.01M10 18h4",
+  send: "m3 4 18 8-18 8 3-8zM6 12h15",
+  shield: "M12 3l8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z",
+  surgical: "m3 18 8-8 3 3-8 8H3zm8-8 6-7c2-1 4 1 4 3l-7 7",
+  swap_vert: "M8 19V5m-4 4 4-4 4 4m4-4v14m-4-4 4 4 4-4",
+  terminal: "M3 5h18v14H3zm4 4 3 3-3 3m6 0h4",
+  touch_app: "M9 13V8a2 2 0 0 1 4 0v4l5 2v5l-2 2h-5l-6-7 2-2zm-3-5a5 5 0 0 1 10 0",
+  tune: "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4v4m6 2v4m-6 2v4",
+  upload_file: "M5 3h9l5 5v13H5zm9 0v5h5m-7 10v-6m-3 3 3-3 3 3",
+  verified: "m12 3 3 2 3 .5.5 3 2 3.5-2 3-.5 3-3 .5-3 2-3-2-3-.5-.5-3-2-3 2-3.5.5-3L9 5zM8.5 12l2.5 2.5 4.5-5",
+  verified_user: "M12 3l8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zm-4 9 3 3 5-6",
+  vertical_split: "M3 5h18v14H3zM11 5v14m3-10h4m-4 4h4m-4 3h4",
+  view_column: "M3 5h18v14H3zM9 5v14m6-14v14",
+  warning: "M12 3 2.5 20h19zM12 9v5m0 3h.01",
+};
+
+function syncBrandShieldTone(tone) {
+  const shield = document.getElementById("brand-shield-icon");
+  if (!shield || typeof shield.morphTo !== "function") return;
+  const iconKey = tone === "danger" ? "gpp_maybe" : tone === "clear" ? "verified_user" : "shield";
+  const nextPath = MORPH_ICON_PATHS[iconKey];
+  if (nextPath && shield.dataset.activeIcon !== iconKey) {
+    shield.dataset.activeIcon = iconKey;
+    shield.morphTo(nextPath, "snappy");
+  }
+}
+
+function hydrateInitialMorphIcons() {
+  const shield = document.getElementById("brand-shield-icon");
+  if (shield) shield.dataset.activeIcon = "verified_user";
+  for (const id of [
+    "theme-toggle-icon",
+    "status-icon",
+    "graph-controls-chevron",
+    "btn-toggle-analyzers-icon",
+    "cdr-disarm-icon",
+    "mail-active-job-icon",
+  ]) {
+    const el = document.getElementById(id);
+    if (el) setIcon(el, el.dataset.icon || "info", { animate: false });
+  }
+  for (const ind of document.querySelectorAll(".sort-indicator")) {
+    setIcon(ind, ind.dataset.icon || "swap_vert", { animate: false });
+  }
+}
 
 const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
 const systemDarkScheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -371,6 +474,7 @@ async function handleFileSelect(file) {
   cancelActiveChat();
   appState.currentScanResult = null;
   appState.currentCDRAudit = null;
+  syncBrandShieldTone("caution");
   document.getElementById("results-panel").classList.add("hidden");
   resetCDRAfterCard(file.name);
   clearVisualDiff();
@@ -610,6 +714,7 @@ function toggleAnalyzerGrid() {
   if (!wrap) return;
   const isNowHidden = wrap.classList.toggle("hidden");
   if (btn) btn.setAttribute("aria-expanded", isNowHidden ? "false" : "true");
+  setIcon(document.getElementById("btn-toggle-analyzers-icon"), isNowHidden ? "fact_check" : "expand_more");
   if (lbl) lbl.textContent = isNowHidden ? _analyzerBtnBaseLabel : _analyzerBtnBaseLabel.replace(/^Xem /, "Ẩn ");
 }
 
@@ -667,6 +772,7 @@ function renderThreatTaxonomy(data) {
   const toggleBtn = document.getElementById("btn-toggle-analyzers");
   if (btnLabel) btnLabel.textContent = _analyzerBtnBaseLabel;
   if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "false");
+  setIcon(document.getElementById("btn-toggle-analyzers-icon"), "fact_check", { animate: false });
 
   const hasProvenance = tax.ml_label_predictions?.some((head) => head.evidence_status);
   const catsVi = hasProvenance && Array.isArray(tax.categories_vi) ? tax.categories_vi : [];
@@ -970,6 +1076,7 @@ function renderScanResult(data, cdrAudit = null) {
   const [surfaceClass, textClass, iconName] = styles[assessment.tone];
   ribbon.className = `glass-card rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 border-l-4 ${surfaceClass} reveal-stagger-1`;
   setIcon(icon, iconName);
+  syncBrandShieldTone(assessment.tone);
   icon.className = `material-symbols-outlined text-[28px] ${textClass} shrink-0 mt-0.5 sm:mt-0`;
   headline.textContent = assessment.title;
   headline.className = `font-bold text-lg sm:text-xl ${textClass} leading-snug break-words`;
@@ -1225,6 +1332,7 @@ async function deleteScanJob(event, scanId) {
       cancelActiveChat();
       appState.currentScanResult = null;
       appState.currentCDRAudit = null;
+      syncBrandShieldTone("caution");
       document.getElementById("results-panel").classList.add("hidden");
       resetCDRAfterCard();
       clearVisualDiff();
@@ -2630,8 +2738,12 @@ function sortTableRows(tbody, th, direction) {
 
 function sortTableByHeader(table, th) {
   const nextDir = th.getAttribute("aria-sort") === "ascending" ? "descending" : "ascending";
-  for (const header of table.tHead.querySelectorAll("th[aria-sort]")) header.removeAttribute("aria-sort");
+  for (const header of table.tHead.querySelectorAll("th[aria-sort]")) {
+    header.removeAttribute("aria-sort");
+    if (header !== th) setIcon(header.querySelector(".sort-indicator"), "swap_vert");
+  }
   th.setAttribute("aria-sort", nextDir);
+  setIcon(th.querySelector(".sort-indicator"), nextDir === "ascending" ? "arrow_upward" : "arrow_downward");
   sortTableRows(table.tBodies[0], th, nextDir);
   const direction = nextDir === "ascending" ? "tăng dần" : "giảm dần";
   document.getElementById("table-sort-status").textContent =
@@ -2792,6 +2904,9 @@ function wireDashboardEvents() {
 function initDashboard() {
   initTrustedTypes();
   syncThemeMetaFromStorage();
+  defineMorphIcon();
+  registerMorphIconsRuntime({ createMorph, iconPaths: MORPH_ICON_PATHS });
+  hydrateInitialMorphIcons();
   wireDashboardEvents();
   initSplitSliderEvents();
   const params = new URL(location.href).searchParams;
