@@ -4,6 +4,7 @@ from collections import Counter
 import math
 import re
 from typing import Any
+import unicodedata
 
 import esprima
 
@@ -39,15 +40,19 @@ _DIRECT_CALLS = {
         ("Number", "String", "Boolean", "parseInt", "parseFloat", "isNaN", "isFinite", "Date", "Array"), _HELPER
     ),
 }
+_DOC_SAFE_CALLS = {
+    **dict.fromkeys(("getField", "resetForm", "calculateNow", "getNthFieldName"), _CALC),
+    **dict.fromkeys(("print", "getPrintParams"), _PRINT),
+    **dict.fromkeys(("gotoNamedDest", "getOCGs"), _NAV),
+}
 _HOST_CALLS = {
-    "this": {
-        **dict.fromkeys(("getField", "resetForm", "calculateNow", "getNthFieldName"), _CALC),
-        **dict.fromkeys(("print", "getPrintParams"), _PRINT),
-        **dict.fromkeys(("gotoNamedDest", "getOCGs"), _NAV),
-    },
+    "this": _DOC_SAFE_CALLS,
+    "doc": _DOC_SAFE_CALLS,
     "util": dict.fromkeys(("printd", "scand", "printx"), _FORM),
     "app": {"alert": _NOTICE, "beep": _NOTICE, "goBack": _NAV, "goForward": _NAV, "execMenuItem": _NAV},
-    "console": dict.fromkeys(("println", "show", "clear"), _NOTICE),
+    "console": dict.fromkeys(("println", "show", "clear", "log", "warn", "info"), _NOTICE),
+    "JSON": {"parse": _HELPER, "stringify": _HELPER},
+    "Object": dict.fromkeys(("keys", "values", "entries"), _HELPER),
 }
 _MENU_ITEMS = frozenset(
     """Print NextPage PrevPage FirstPage LastPage FitPage FitWidth FitHeight FitVisible ActualSize
@@ -67,12 +72,26 @@ _WRITABLE_PROPERTIES = {
     ),
     "ocg": frozenset({"state"}),
     "this": _UI_PROPERTIES,
+    "doc": _UI_PROPERTIES,
 }
 _CONST_GLOBALS = frozenset({"color", "display", "border", "font", "zoomtype"})
-_HOST_GLOBALS = _CONST_GLOBALS | {"app", "util", "console", "event", "Math", "Date", "Array", "RegExp"}
+_HOST_GLOBALS = _CONST_GLOBALS | {
+    "doc",
+    "app",
+    "util",
+    "console",
+    "event",
+    "Math",
+    "Date",
+    "Array",
+    "RegExp",
+    "JSON",
+    "Object",
+    "Number",
+}
 _UNSAFE_NAMES = frozenset(
     """eval Function arguments __proto__ constructor prototype caller callee window global globalThis
-    Collab media spell doc document with setTimeout setInterval unescape atob charCodeAt fromCharCode""".split()
+    Collab media spell document with setTimeout setInterval unescape atob charCodeAt fromCharCode""".split()
 )
 _RESERVED = _HOST_GLOBALS | _UNSAFE_NAMES | _DIRECT_CALLS.keys() | {"undefined", "NaN", "Infinity"}
 _FIELD_CALLS = frozenset({"setFocus", "checkThisBox", "isBoxChecked", "getItemAt", "setItems", "clearItems"})
@@ -107,7 +126,7 @@ _STRING_CALLS = {
     "split": "array",
     "match": "match",
 }
-_LOOPS = frozenset({"ForStatement", "WhileStatement", "DoWhileStatement", "ForInStatement"})
+_LOOPS = frozenset({"ForStatement", "WhileStatement", "DoWhileStatement", "ForInStatement", "ForOfStatement"})
 _FUNCTIONS = frozenset({"FunctionExpression", "ArrowFunctionExpression"})
 _OPERATORS = {
     "UnaryExpression": {"+", "-", "!", "typeof", "void"},
@@ -122,16 +141,28 @@ _SIMPLE_STATEMENTS = frozenset(
         "BlockStatement",
         "EmptyStatement",
         "ExpressionStatement",
-        "ReturnStatement",
         "BreakStatement",
         "ContinueStatement",
     }
 )
 _ASCII_ESCAPE = re.compile(r"\\u00[0-7][0-9a-fA-F]|\\u\{0*[0-7]?[0-9a-fA-F]\}")
+_UNICODE_HEX_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}")
+_UNICODE_ESCAPE_RUN = re.compile(r"(?:\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}){4,}")
+_NON_ASCII_SLED_RUN = re.compile(r"([^\x00-\x7f])\1{3,}")
 _HEX_ESCAPE = re.compile(r"\\x[0-9a-fA-F]{2}")
 _OCTAL_ESCAPE = re.compile(r"\\[0-7]")
 _SHORT_FRAGMENT = r"""(?:"[^"\\\r\n]{0,3}"|'[^'\\\r\n]{0,3}')"""
 _FRAGMENT_CHAIN = re.compile(rf"{_SHORT_FRAGMENT}(?:\s*\+\s*{_SHORT_FRAGMENT}){{3}}")
+
+
+def _has_evasive_unicode_escapes(raw_code: str) -> bool:
+    return bool(
+        _ASCII_ESCAPE.search(raw_code)
+        or _HEX_ESCAPE.search(raw_code)
+        or _OCTAL_ESCAPE.search(raw_code)
+        or _UNICODE_ESCAPE_RUN.search(raw_code)
+        or len(_UNICODE_HEX_ESCAPE.findall(raw_code)) >= 8
+    )
 
 
 def classify_obfuscation_techniques(raw_code: str, techniques: list[str]) -> tuple[list[str], list[str]]:
@@ -139,7 +170,7 @@ def classify_obfuscation_techniques(raw_code: str, techniques: list[str]) -> tup
     for technique in techniques:
         if (
             technique == "unicode_escape_decode"
-            and not (_ASCII_ESCAPE.search(raw_code) or _HEX_ESCAPE.search(raw_code) or _OCTAL_ESCAPE.search(raw_code))
+            and not _has_evasive_unicode_escapes(raw_code)
             or technique == "string_concat_fold"
             and not _FRAGMENT_CHAIN.search(raw_code)
         ):
@@ -272,9 +303,30 @@ class _IntentVerifier:
         value = node.get("value")
         if isinstance(value, str):
             _require(len(value) <= 1024, "string_literal_limit")
+            has_non_ascii = any(ord(ch) > 127 for ch in value)
+            if has_non_ascii:
+                _require(not _NON_ASCII_SLED_RUN.search(value), "unicode_sled_run")
+                high_run = 0
+                for ch in value:
+                    cp = ord(ch)
+                    if cp <= 127:
+                        high_run = 0
+                        continue
+                    cat = unicodedata.category(ch)
+                    _require(
+                        not (0x3400 <= cp <= 0x4DBF)
+                        and cat not in {"Co", "Cs", "Cn"}
+                        and (cat[0] in {"L", "M", "N", "P"} or cat in {"Sc", "Zs"}),
+                        "unsafe_unicode_codepoint",
+                    )
+                    if cp > 0x02FF and not (0x1E00 <= cp <= 0x1EFF) and cat[0] not in {"P", "Z"} and cat != "Sc":
+                        high_run += 1
+                        _require(high_run < 16, "unicode_shellcode_run")
+                    else:
+                        high_run = 0
             if len(value) >= 64:
                 entropy = -sum((n / len(value)) * math.log2(n / len(value)) for n in Counter(value).values())
-                _require(entropy <= 5.0, "high_entropy_literal")
+                _require(entropy <= (5.8 if has_non_ascii else 5.0), "high_entropy_literal")
             return "string"
         if isinstance(value, bool):
             return "boolean"
@@ -320,9 +372,21 @@ class _IntentVerifier:
         _require(name not in _UNSAFE_NAMES, "unsafe_member")
         if name == "length" and owner in _ARRAYS | {"string", "scalar"}:
             return "length" if owner in _ARRAYS else "number"
-        if owner == "this" and name in {"numFields", "numPages"}:
+        if owner in {"this", "doc"} and name in {"numFields", "numPages"}:
             self.intents.add(_NAV if name == "numPages" else _CALC)
             return "document_count"
+        if owner in {"this", "doc"} and name in {"URL", "path", "documentFileName"}:
+            self.intents.add(_NAV)
+            return "string"
+        if owner in {"this", "doc"} and name in {"filesize", "external"}:
+            self.intents.add(_NAV)
+            return "number" if name == "filesize" else "boolean"
+        if owner == "app" and name in {"viewerVersion", "formsVersion"}:
+            self.intents.add(_HELPER)
+            return "number"
+        if owner == "app" and name in {"viewerType", "viewerVariation", "language", "platform"}:
+            self.intents.add(_HELPER)
+            return "string"
         if owner == "print_params" and name == "constants":
             return "print_constants"
         if owner == "print_constants":
@@ -368,8 +432,8 @@ class _IntentVerifier:
         owner = self._owner(node["object"])
         prop = _name(node["property"])
         _require(prop in _WRITABLE_PROPERTIES.get(owner, ()), "unverified_assignment")
-        self.intents.add({"this": _NAV, "ocg": _NAV, "print_params": _PRINT}.get(owner, _CALC))
-        if owner in {"this", "print_params"}:
+        self.intents.add({"this": _NAV, "doc": _NAV, "ocg": _NAV, "print_params": _PRINT}.get(owner, _CALC))
+        if owner in {"this", "doc", "print_params"}:
             self._unsafe_in_loop("loop_display_assignment")
         if owner == "field" and prop in {"value", "defaultValue", "userName"}:
             self._unsafe_in_loop("loop_field_value_assignment")
@@ -403,7 +467,10 @@ class _IntentVerifier:
         try:
             for index, param in enumerate(node["params"]):
                 self._declare(_name(param), callback_item if callback and index == 0 else "unknown")
-            self.read(node["body"])
+            body = node["body"]
+            body_val = self.read(body)
+            if body["type"] != "BlockStatement" and body_val not in _NUMBERS | {"boolean"}:
+                _require(max(self._payload_ref_counts(body).values(), default=0) < 2, "unbounded_string_growth")
             if callback:
                 after = self.scopes[:-1]
         finally:
@@ -457,7 +524,7 @@ class _IntentVerifier:
                     raise _Unverified("evasive_string_method")
         _require(bool(name) and name not in _UNSAFE_NAMES, "dynamic_or_unsafe_call")
         qualified = f"{owner}.{name}" if owner else name
-        if name in {"concat", "repeat", "join", "substr", "substring", "slice"}:
+        if name in {"concat", "repeat", "join", "substr", "substring", "slice", "stringify"}:
             self._unsafe_in_loop("loop_string_method")
 
         binding = self._binding(name) if not owner else None
@@ -482,6 +549,8 @@ class _IntentVerifier:
                 value = self.read(arg)
                 if alert:
                     _require(value in _SCALARS, "unverified_alert_argument")
+        if result in {"string", "array", "object"}:
+            _require(max(self._payload_ref_counts(node).values(), default=0) < 2, "unbounded_string_growth")
         self.intents.add(intent)
         self.api_calls.add(qualified)
         return result
@@ -523,7 +592,16 @@ class _IntentVerifier:
                 "AFExtractNums": "array",
                 "AFParseDateEx": "date",
                 "Array": "array",
+                "stringify": "string",
+                "parse": "object",
+                "keys": "array",
+                "values": "array",
+                "entries": "array",
             }.get(name, "scalar")
+        if owner == "Array" and name == "isArray":
+            return _HELPER, "boolean"
+        if owner == "Number" and name in {"isInteger", "isFinite", "isNaN", "parseFloat", "parseInt"}:
+            return _HELPER, "boolean" if name.startswith("is") else "number"
         if owner == "field" and name in _FIELD_CALLS:
             if name in {"setFocus", "setItems", "clearItems", "checkThisBox"}:
                 self._unsafe_in_loop("loop_field_method")
@@ -559,22 +637,76 @@ class _IntentVerifier:
         right_value = self.read(right)
         value = right_value
         if op == "+=":
-            numeric_rhs = right["type"] == "Literal" and right_value in _NUMBERS
-            numeric_rhs |= right["type"] == "CallExpression" and _name(right["callee"]) in {
-                "Number",
-                "parseFloat",
-                "parseInt",
-            }
-            if old not in _NUMBERS or not numeric_rhs or reads_target:
+            if old not in _NUMBERS or right_value not in _NUMBERS or reads_target:
                 self._unsafe_in_loop("loop_string_accumulation")
             value = _add_type(old, right_value)
         elif op != "=":
             value = "number"
         elif reads_target and value not in _NUMBERS:
             self._unsafe_in_loop("loop_string_accumulation")
+        if value not in _NUMBERS | {"boolean"}:
+            _require(max(self._payload_ref_counts(right).values(), default=0) < 2, "unbounded_string_growth")
         _require(not _self_doubling(node) or value in _NUMBERS, "unbounded_string_growth")
         self._write(left, value)
         return value
+
+    def _payload_ref_counts(self, node: dict | None) -> Counter[str]:
+        if not node:
+            return Counter()
+        kind = node["type"]
+        if kind == "Identifier":
+            name = node["name"]
+            if name in _HOST_GLOBALS or name in {"undefined", "NaN", "Infinity"}:
+                return Counter()
+            scope = self._binding(name)
+            btype = scope.get(name, "unknown") if scope else "unknown"
+            if btype in {"string", "scalar", "unknown", "array", "object"}:
+                return Counter({name: 1})
+            return Counter()
+        if kind == "MemberExpression":
+            total = self._payload_ref_counts(node["object"])
+            if node.get("computed"):
+                total += self._payload_ref_counts(node["property"])
+            return total
+        if kind == "Property":
+            return self._payload_ref_counts(node["value"])
+        if kind in {"ConditionalExpression", "LogicalExpression"}:
+            a = self._payload_ref_counts(node["left" if kind == "LogicalExpression" else "consequent"])
+            b = self._payload_ref_counts(node["right" if kind == "LogicalExpression" else "alternate"])
+            return Counter({k: max(a[k], b[k]) for k in a.keys() | b.keys()})
+        if kind == "BinaryExpression":
+            if node.get("operator") == "+":
+                return self._payload_ref_counts(node["left"]) + self._payload_ref_counts(node["right"])
+            return Counter()
+        if kind in {"UnaryExpression", "UpdateExpression"}:
+            return Counter()
+        if kind == "TemplateLiteral":
+            total: Counter[str] = Counter()
+            for expr in node.get("expressions") or ():
+                total += self._payload_ref_counts(expr)
+            return total
+        if kind == "ArrayExpression":
+            total = Counter()
+            for el in node.get("elements") or ():
+                total += self._payload_ref_counts(el)
+            return total
+        if kind == "ObjectExpression":
+            total = Counter()
+            for prop in node.get("properties") or ():
+                total += self._payload_ref_counts(prop)
+            return total
+        if kind in {"CallExpression", "NewExpression"}:
+            total = Counter()
+            callee = node.get("callee") or {}
+            if callee.get("type") == "MemberExpression":
+                total += self._payload_ref_counts(callee.get("object"))
+            for arg in node.get("arguments") or ():
+                total += self._payload_ref_counts(arg)
+            return total
+        if kind == "SequenceExpression":
+            exprs = node.get("expressions") or ()
+            return self._payload_ref_counts(exprs[-1]) if exprs else Counter()
+        return Counter()
 
     def _loop(self, node: dict) -> None:
         kind = node["type"]
@@ -584,8 +716,14 @@ class _IntentVerifier:
         self.loop_depth += 1
         try:
             body = node["body"]
-            if kind == "ForInStatement":
-                _require(self.read(node["right"]) in _ARRAYS | {"object"}, "unverified_loop_iterable")
+            if kind in {"ForInStatement", "ForOfStatement"}:
+                right_type = self.read(node["right"])
+                if kind == "ForInStatement":
+                    _require(right_type in _ARRAYS | {"object"}, "unverified_loop_iterable")
+                    iter_val_type = "index_key"
+                else:
+                    _require(right_type in _ARRAYS, "unverified_loop_iterable")
+                    iter_val_type = {"ocg_list": "ocg", "match": "string"}.get(right_type, "scalar")
                 left = node["left"]
                 if left["type"] == "VariableDeclaration":
                     self.read(left)
@@ -593,7 +731,7 @@ class _IntentVerifier:
                 else:
                     index = _name(left)
                 _require(bool(index), "unverified_loop_index")
-                self._write({"type": "Identifier", "name": index}, "index_key")
+                self._write({"type": "Identifier", "name": index}, iter_val_type)
                 loop_guard = {index}
             else:
                 self.read(node.get("init"))
@@ -657,6 +795,12 @@ class _IntentVerifier:
                 kind == "Program" or not any(child["type"] == "FunctionDeclaration" for _, child in children(node)),
                 "non_top_level_function",
             )
+        elif kind == "ReturnStatement":
+            arg = node.get("argument")
+            if arg is not None:
+                ret_val = self.read(arg)
+                if ret_val not in _NUMBERS | {"boolean"}:
+                    _require(max(self._payload_ref_counts(arg).values(), default=0) < 2, "unbounded_string_growth")
         elif kind == "VariableDeclaration":
             for decl in node["declarations"]:
                 name, init = _name(decl["id"]), decl.get("init")
@@ -669,6 +813,8 @@ class _IntentVerifier:
                     value = self.read(init)
                     if init and value not in _NUMBERS and _references_name(init, name):
                         self._unsafe_in_loop("loop_string_accumulation")
+                    if init and value not in _NUMBERS | {"boolean"}:
+                        _require(max(self._payload_ref_counts(init).values(), default=0) < 2, "unbounded_string_growth")
                 self._declare(name, value, var=node["kind"] == "var", initialized=init is not None)
         elif kind in {"IfStatement", "ConditionalExpression", "LogicalExpression"}:
             test_value = self.read(node["left"] if kind == "LogicalExpression" else node["test"])
@@ -757,6 +903,18 @@ class _IntentVerifier:
             return self._call(node)
         elif kind == "NewExpression":
             return self._new(node)
+        elif kind == "TemplateLiteral":
+            self._unsafe_in_loop("loop_template_literal")
+            exprs = node.get("expressions") or []
+            _require(len(exprs) <= 16, "template_literal_limit")
+            for quasi in node.get("quasis") or ():
+                cooked = (quasi.get("value") or {}).get("cooked")
+                if isinstance(cooked, str):
+                    self._literal({"value": cooked})
+            expr_types = [self.read(expr) for expr in exprs]
+            _require(all(t in _SCALARS for t in expr_types), "unverified_template_expression")
+            _require(max(self._payload_ref_counts(node).values(), default=0) < 2, "template_self_doubling")
+            return "string"
         else:
             raise _Unverified(f"unsupported_ast:{kind}")
         return "unknown"
@@ -915,7 +1073,7 @@ def analyze_pdf_javascript_intent(
         techniques = []
         if _HEX_ESCAPE.search(code):
             techniques.append("hex_escape_decode")
-        if _ASCII_ESCAPE.search(code) or _OCTAL_ESCAPE.search(code):
+        if _has_evasive_unicode_escapes(code):
             techniques.append("unicode_escape_decode")
         if _FRAGMENT_CHAIN.search(code):
             techniques.append("string_concat_fold")

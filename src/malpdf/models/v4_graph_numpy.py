@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import math
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -619,6 +620,81 @@ def validate_multilabel_v4_contract_np(contract: dict[str, Any]) -> None:
             raise ValueError("invalid_multilabel_v4_enabled_threshold_range")
 
 
+def effective_lexical_tokens(
+    raw_tokens: Mapping[str, int] | None,
+    *,
+    stream_interior_tokens: Mapping[str, int] | None = None,
+    evasion_unpack_audit: Mapping[str, Any] | None = None,
+    records: Sequence[Mapping[str, Any]] | None = None,
+    extracted_scripts: Sequence[Mapping[str, Any]] | None = None,
+    xfa_analysis: Mapping[str, Any] | None = None,
+    ingest_data: Mapping[str, Any] | None = None,
+) -> dict[str, int]:
+    if ingest_data is not None:
+        if raw_tokens is None:
+            raw_tokens = ingest_data.get("raw_tokens") or {}
+        if stream_interior_tokens is None:
+            stream_interior_tokens = (ingest_data.get("structural_audit") or {}).get("stream_interior_tokens") or {}
+        if evasion_unpack_audit is None:
+            evasion_unpack_audit = ingest_data.get("evasion_unpack_audit") or {}
+        if records is None:
+            records = ingest_data.get("raw_records") or ()
+        if extracted_scripts is None:
+            extracted_scripts = ingest_data.get("extracted_scripts") or ()
+        if xfa_analysis is None:
+            xfa_analysis = ingest_data.get("xfa_analysis") or {}
+
+    out = {str(k): int(v) for k, v in (raw_tokens or {}).items()}
+    if not stream_interior_tokens or bool((evasion_unpack_audit or {}).get("hex_escaped_syntax_evasion")):
+        return out
+
+    recs = records or ()
+    n_scripts = len(extracted_scripts or ())
+    has_names_js = any(r.get("evidence_id") == "script:names_js" for r in recs)
+    has_js_act = any(r.get("action_type") == "/JavaScript" or r.get("kind") == "script" for r in recs)
+    floors = {
+        "JS": max(n_scripts, int(has_js_act and not has_names_js)),
+        "JavaScript": int(has_names_js) + sum(1 for r in recs if r.get("action_type") == "/JavaScript"),
+        "OpenAction": int(any(r.get("evidence_id") == "action:open_action" for r in recs)),
+        "AA": int(any(r.get("evidence_id") == "action:aa" for r in recs)),
+        "Launch": sum(1 for r in recs if r.get("action_type") == "/Launch"),
+        "EmbeddedFile": sum(1 for r in recs if r.get("kind") == "filespec"),
+        "XFA": int(
+            bool((xfa_analysis or {}).get("present"))
+            or any(r.get("evidence_id") in {"script:acroform_xfa", "pdf_object:acroform_xfa"} for r in recs)
+        ),
+    }
+    for tok in (
+        "JS",
+        "JavaScript",
+        "AA",
+        "OpenAction",
+        "Launch",
+        "EmbeddedFile",
+        "XFA",
+        "URI",
+        "AcroForm",
+        "Acroform",
+    ):
+        sub = int(stream_interior_tokens.get(tok, 0))
+        if tok in out and sub > 0:
+            out[tok] = max(floors.get(tok, 0), out[tok] - sub)
+
+    sub_obj = int(stream_interior_tokens.get("obj", 0))
+    if "obj" in out and sub_obj > 0:
+        endobj_c = out.get("endobj", 0)
+        if out["obj"] >= endobj_c:
+            out["obj"] = max(endobj_c, out["obj"] - sub_obj)
+
+    sub_stream = int(stream_interior_tokens.get("stream", 0))
+    if "stream" in out and sub_stream > 0:
+        endstream_c = out.get("endstream", 0)
+        if out["stream"] >= endstream_c:
+            out["stream"] = max(endstream_c, out["stream"] - sub_stream)
+
+    return out
+
+
 def build_runtime_multilabel_v4_feed_np(
     *,
     raw_pdf_bytes: bytes,
@@ -637,14 +713,15 @@ def build_runtime_multilabel_v4_feed_np(
     has_stream_anomaly: bool,
     v4_graph_feed: dict[str, np.ndarray] | None = None,
 ) -> dict[str, np.ndarray] | None:
+    eff_tokens = effective_lexical_tokens(raw_tokens, ingest_data=ingest_data)
     raw_29 = ingest_data.get("v4_raw_feature_vec")
     if not isinstance(raw_29, list) or len(raw_29) != len(EXPECTED_REGIME_B_NAMES_V4):
         if not raw_pdf_bytes:
             return None
         header_pos = max(raw_pdf_bytes.find(b"%PDF-"), 0)
-        denom = max(float(raw_tokens.get("obj", 0)), 1.0)
+        denom = max(float(eff_tokens.get("obj", 0)), 1.0)
         raw_29 = [
-            float(raw_tokens.get(name.removeprefix("lexical_"), 0))
+            float(eff_tokens.get(name.removeprefix("lexical_"), 0))
             for name in EXPECTED_REGIME_B_NAMES_V4
             if name.startswith("lexical_")
         ]
@@ -653,10 +730,10 @@ def build_runtime_multilabel_v4_feed_np(
                 float(len(raw_pdf_bytes)),
                 float(ingest_data.get("raw_entropy") or 0.0),
                 float(header_pos),
-                float(raw_tokens.get("JS", 0) + raw_tokens.get("JavaScript", 0)) / denom,
-                float(raw_tokens.get("stream", 0)) / denom,
-                float(raw_tokens.get("obj", 0) - raw_tokens.get("endobj", 0)),
-                float(raw_tokens.get("stream", 0) - raw_tokens.get("endstream", 0)),
+                float(eff_tokens.get("JS", 0) + eff_tokens.get("JavaScript", 0)) / denom,
+                float(eff_tokens.get("stream", 0)) / denom,
+                float(eff_tokens.get("obj", 0) - eff_tokens.get("endobj", 0)),
+                float(eff_tokens.get("stream", 0) - eff_tokens.get("endstream", 0)),
             )
         )
     arr_29 = np.asarray(raw_29, dtype=np.float64).reshape(1, -1)
@@ -734,8 +811,8 @@ def build_runtime_multilabel_v4_feed_np(
     has_struct_anom = (
         bool(has_stream_anomaly)
         or bool(diff.get("has_differential_evasion"))
-        or abs(float(raw_tokens.get("obj", 0) - raw_tokens.get("endobj", 0))) > 0.0
-        or abs(float(raw_tokens.get("stream", 0) - raw_tokens.get("endstream", 0))) > 0.0
+        or abs(float(eff_tokens.get("obj", 0) - eff_tokens.get("endobj", 0))) > 0.0
+        or abs(float(eff_tokens.get("stream", 0) - eff_tokens.get("endstream", 0))) > 0.0
         or header_offset_pos
     )
     ast_total_nodes = float(
@@ -749,7 +826,7 @@ def build_runtime_multilabel_v4_feed_np(
         else (ast_stats.get("call_count") or 0.0)
     )
     aux_16 = extract_runtime_aux_v4_np(
-        lexical_acroform=float(raw_tokens.get("AcroForm", 0) + raw_tokens.get("Acroform", 0)),
+        lexical_acroform=float(eff_tokens.get("AcroForm", 0) + eff_tokens.get("Acroform", 0)),
         escaped_name_candidates=float(escaped_names),
         ast_observed=ast_obs,
         ast_node_count=ast_total_nodes,
@@ -800,6 +877,7 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
     invalidate_incomplete_javascript_verification(ingest_data)
     records = ingest_data.get("raw_records") or []
     raw_tokens = ingest_data.get("raw_tokens") or {}
+    eff_tokens = effective_lexical_tokens(raw_tokens, ingest_data=ingest_data)
     non_js = set(ingest_data.get("non_js_triggers") or ())
     structural_audit = ingest_data.get("structural_audit") or {}
     js_sem = ingest_data.get("js_semantics") or {}
@@ -881,8 +959,16 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
     auth_cnt = 0
     total_uris = len(extracted_uris)
     uri_complete = structural_audit.get("uri_extraction_complete", True) is not False
+    uri_insp_incomplete = (
+        bool(non_js.intersection({"action_inspection_limit", "supplemental_inspection_incomplete"}))
+        or pages_count > 2048
+    )
     top_url_vec = str(uri_ml.get("top_url_vector") or "") if isinstance(uri_ml, dict) else ""
-    if uri_or_elig_active > 0.0 and top_url_vec != "flate_text_stream" and (pages_count <= 2 or not uri_complete):
+    if (
+        uri_or_elig_active > 0.0
+        and top_url_vec != "flate_text_stream"
+        and (pages_count <= 2 or (not uri_complete and pages_count <= 5) or uri_insp_incomplete)
+    ):
         severe_uri_corr = True
     severe_reason_codes = {
         "credential_at_spoofing",
@@ -969,7 +1055,8 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
         or severe_uri_corr
         or bool(qr.get("suspicious_uris"))
         or uri_or_elig_active > 0.0
-        or not uri_complete
+        or uri_insp_incomplete
+        or ((js_has_scripts or xfa_present) and not uri_complete)
     ):
         js_verified_benign = False
         xfa_passive = False
@@ -994,7 +1081,7 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
 
     cat_records = [r for r in records if r.get("evidence_id") in {"action:open_action", "action:aa"}]
     benign_cat_roles = {"destination", "benign_navigation", "empty_aa"}
-    has_cat_tok = int(raw_tokens.get("OpenAction", 0)) + int(raw_tokens.get("AA", 0)) > 0
+    has_cat_tok = int(eff_tokens.get("OpenAction", 0)) + int(eff_tokens.get("AA", 0)) > 0
     zero_other_threats = (
         not js_has_scripts
         and not xfa_active
@@ -1007,7 +1094,7 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
         and not severe_uri_corr
         and not bool(qr.get("suspicious_uris"))
         and uri_or_elig_active == 0.0
-        and uri_complete
+        and not uri_insp_incomplete
     )
     benign_nav_verified = (
         has_cat_tok
@@ -1042,7 +1129,7 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
     sem[0, 21] = sig_or_nav
 
     consistency = float(compute_benign_structural_consistency(ingest_data).get("consistency_score") or 0.0)
-    js_obs = uri_complete and not bool(
+    js_obs = not uri_insp_incomplete and not bool(
         (non_js | unver_js_reasons).intersection(
             {"javascript_body_unavailable", "action_inspection_limit", "supplemental_inspection_incomplete"}
         )

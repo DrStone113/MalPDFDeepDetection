@@ -23,16 +23,17 @@ from malpdf.models.v4_graph_numpy import (
     EXPECTED_MULTILABEL_V4_ONNX_OUTPUTS,
     MULTILABEL_V4_CONTRACT_VERSION,
     build_runtime_multilabel_v4_feed_np,
+    effective_lexical_tokens,
     validate_multilabel_v4_contract_np,
 )
 from malpdf.scanner.forensic import (
     DANGEROUS_PATTERNS,
     deobfuscate_javascript_static,
+    effective_escaped_names,
     reconcile_taxonomy_observations,
     verified_zero_js_disproven_heads,
 )
 from malpdf.scanner.uri_head import URILexicalHeadScorer
-from malpdf.static.obfuscation import MAX_PDF_BYTES, count_escaped_pdf_names
 from malpdf.static.raw_scan import scan_raw_pdf_tokens
 
 CVE_EXPLOIT_SIGNATURES: list[tuple[str, str, str]] = [
@@ -375,11 +376,7 @@ class ONNXThreatTaxonomyClassifier:
             max(int(raw_tokens.get("EmbeddedFile", 0)), 1 if has_embedded_file else 0)
             + max(int(raw_tokens.get("Launch", 0)), 1 if has_launch else 0)
         )
-        escaped_names = (
-            float(count_escaped_pdf_names(raw_pdf_bytes, max_bytes=max(MAX_PDF_BYTES, len(raw_pdf_bytes))))
-            if raw_pdf_bytes
-            else 0.0
-        )
+        escaped_names = effective_escaped_names(raw_pdf_bytes, ingest_data)
 
         extra_14 = [
             float(raw_tokens.get("AA", 0)),
@@ -493,22 +490,23 @@ class ONNXThreatTaxonomyClassifier:
         has_js = (
             bool(scripts) or has_names_js or any(r.get("evidence_id", "").startswith("script:action:") for r in records)
         )
+        eff_tokens = effective_lexical_tokens(raw_tokens, ingest_data=ingest_data)
         has_launch = any(r.get("action_type") == "/Launch" for r in records)
         has_embedded_file = (
             any(r.get("kind") == "filespec" for r in records)
-            or b"/EmbeddedFiles" in raw_pdf_bytes
-            or raw_tokens.get("EmbeddedFile", 0) > 0
+            or "/EmbeddedFiles" in (ingest_data.get("non_js_triggers") or ())
+            or eff_tokens.get("EmbeddedFile", 0) > 0
         )
         xfa_analysis = ingest_data.get("xfa_analysis", {})
         has_xfa = xfa_analysis.get("present") or any(r.get("evidence_id") == "script:acroform_xfa" for r in records)
-        has_acroform = raw_tokens.get("Acroform", 0) > 0 or b"/AcroForm" in raw_pdf_bytes
+        has_acroform = eff_tokens.get("AcroForm", 0) > 0 or eff_tokens.get("Acroform", 0) > 0
         has_encrypt = raw_tokens.get("Encrypt", 0) > 0
         encryption = ingest_data.get("encryption_analysis", {})
         password_locked = encryption.get("password_locked", False)
         structural_uri_count = sum(
             1 for r in records if "/URI" in str(r.get("content_preview", "")) or "Annot" in str(r.get("invoker", ""))
         )
-        has_uri = raw_tokens.get("URI", 0) > 0 or structural_uri_count > 0
+        has_uri = eff_tokens.get("URI", 0) > 0 or structural_uri_count > 0 or bool(ingest_data.get("extracted_uris"))
         has_objstm = raw_tokens.get("ObjStm", 0) > 0
         has_submit_form = any(r.get("action_type") == "/SubmitForm" for r in records)
 
@@ -628,11 +626,7 @@ class ONNXThreatTaxonomyClassifier:
             "structural_parser_evasion": (", ".join(anomaly_parts).capitalize() + "." if has_stream_anomaly else None),
         }
 
-        escaped_names = (
-            float(count_escaped_pdf_names(raw_pdf_bytes, max_bytes=max(MAX_PDF_BYTES, len(raw_pdf_bytes))))
-            if raw_pdf_bytes
-            else 0.0
-        )
+        escaped_names = effective_escaped_names(raw_pdf_bytes, ingest_data)
         suppressed_heads = reconcile_taxonomy_observations(
             observations, ingest_data, verdict
         ) | verified_zero_js_disproven_heads(observations, ingest_data, escaped_names)
@@ -663,7 +657,7 @@ class ONNXThreatTaxonomyClassifier:
                 all_indicators=all_indicators,
                 matched_cves=matched_cves,
                 has_export_dropper=has_export_dropper,
-                has_launch=has_launch or raw_tokens.get("Launch", 0) > 0,
+                has_launch=has_launch or eff_tokens.get("Launch", 0) > 0,
                 has_submit_form=has_submit_form,
                 has_embedded_file=has_embedded_file or has_export_dropper,
                 has_stream_anomaly=has_stream_anomaly,
@@ -676,7 +670,7 @@ class ONNXThreatTaxonomyClassifier:
                 ingest_data=ingest_data,
                 has_obfuscated_js=has_obfuscated_js,
                 has_embedded_file=has_embedded_file or has_export_dropper,
-                has_launch=has_launch or raw_tokens.get("Launch", 0) > 0,
+                has_launch=has_launch or eff_tokens.get("Launch", 0) > 0,
                 structural_uri_count=structural_uri_count,
             )
 
@@ -967,7 +961,9 @@ class ONNXThreatTaxonomyClassifier:
             family_labels = []
             families_vi = []
             severity = "SAFE" if verdict == "BENIGN" else "UNAVAILABLE"
-            summary_vi = f"Phân tích tĩnh chưa ghi nhận dấu hiệu cụ thể nào trong {len(analyzer_detections)} nhóm kiểm tra."
+            summary_vi = (
+                f"Phân tích tĩnh chưa ghi nhận dấu hiệu cụ thể nào trong {len(analyzer_detections)} nhóm kiểm tra."
+            )
 
         if password_locked:
             warning = "PDF bị khóa bằng mật khẩu. Cấu trúc và nội dung bên trong chưa được kiểm tra."

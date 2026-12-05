@@ -30,6 +30,7 @@ from malpdf.scanner.uri_lexical import (
 )
 from malpdf.static.js_semantics import SemanticBudget, SemanticLimits, analyze_js_tree
 from malpdf.static.js_semantics import children as js_children
+from malpdf.static.obfuscation import MAX_PDF_BYTES, count_escaped_pdf_names
 
 TRIGGER_FEATURES_V3 = {
     "lexical_JS",
@@ -361,15 +362,33 @@ def evaluate_javascript_semantics(
     evasive_techniques.update(intent["evasive_obfuscation_techniques"])
     reports = intent["per_script_intents"]
     verified = bool(reports) and all(report["is_verified_benign"] for report in reports)
+    flow_susp_urls = [uri for uri in sorted(resolved_urls) if is_suspicious_uri(uri)[0]]
+    unver_all = sorted({reason for report in reports for reason in report["unverified_reasons"]})
+    if not codes and "javascript_body_unavailable" not in unver_all:
+        js_code_verdict = "no_javascript"
+        js_verdict_summary_vi = "Không có mã JavaScript trong cấu trúc tệp."
+    elif verified:
+        js_code_verdict = "verified_benign"
+        js_verdict_summary_vi = intent["intent_summary_vi"] or "Mã JavaScript tiện ích tài liệu hợp lệ."
+    elif indicators or evasive_techniques or flow_susp_urls:
+        js_code_verdict = "malicious_capability"
+        js_verdict_summary_vi = (
+            f"Phát hiện {len(indicators) + len(evasive_techniques)} dấu hiệu thực thi động, khai thác hoặc làm rối mã."
+        )
+    else:
+        js_code_verdict = "unverified_script"
+        js_verdict_summary_vi = "Mã JavaScript chứa lời gọi hoặc cấu trúc ngoài phạm vi tiện ích tài liệu an toàn."
     return {
         **intent,
         "has_scripts": bool(codes),
         "is_verified_benign_js": verified,
+        "js_code_verdict": js_code_verdict,
+        "js_verdict_summary_vi": js_verdict_summary_vi,
         "intent_summary_vi": intent["intent_summary_vi"] if verified else "",
         "script_intents": sorted(
             {code for report in reports if report["is_verified_benign"] for code in report["intent_codes"]}
         ),
-        "unverified_reasons": sorted({reason for report in reports for reason in report["unverified_reasons"]}),
+        "unverified_reasons": unver_all,
         "malicious_indicator_count": len(indicators),
         "dangerous_indicators": sorted(indicators),
         "deobfuscation_techniques": sorted(techniques),
@@ -379,7 +398,7 @@ def evaluate_javascript_semantics(
         ),
         "resolved_calls": sorted(resolved_calls),
         "resolved_urls": sorted(resolved_urls),
-        "flow_suspicious_urls": [uri for uri in sorted(resolved_urls) if is_suspicious_uri(uri)[0]],
+        "flow_suspicious_urls": flow_susp_urls,
     }
 
 
@@ -488,7 +507,8 @@ def invalidate_incomplete_javascript_verification(ingest_data: dict[str, Any]) -
     js = ingest_data["js_semantics"]
     non_js = set(ingest_data.get("non_js_triggers", ()))
     raw_tokens = ingest_data.get("raw_tokens", {})
-    stream_interior = (ingest_data.get("structural_audit") or {}).get("stream_interior_tokens") or {}
+    audit = ingest_data.get("structural_audit") or {}
+    stream_interior = audit.get("stream_interior_tokens") or {}
     xfa = ingest_data.get("xfa_analysis", {})
     evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
     gaps = non_js.intersection(
@@ -503,14 +523,30 @@ def invalidate_incomplete_javascript_verification(ingest_data: dict[str, Any]) -
         or (xfa.get("present") and "supplemental_inspection_incomplete" in non_js)
     ):
         gaps.add("xfa_javascript_unverified")
-    if not ingest_data.get("extracted_scripts") and any(
-        raw_tokens.get(token, 0) > stream_interior.get(token, 0) for token in ("JS", "JavaScript")
+    if (
+        "unlocked_effective_js" in audit
+        and evasion_audit.get("objstm_unpack_complete", True) is True
+        and not (evasion_audit.get("hex_escaped_triggers") or ())
+        and not evasion_audit.get("hex_escaped_syntax_evasion")
     ):
+        unaccounted_js = (
+            int(audit.get("unlocked_effective_js", 0)) > 0 or int(audit.get("unlocked_effective_javascript", 0)) > 0
+        )
+    else:
+        unaccounted_js = any(raw_tokens.get(token, 0) > stream_interior.get(token, 0) for token in ("JS", "JavaScript"))
+    if not ingest_data.get("extracted_scripts") and unaccounted_js:
         gaps.add("javascript_body_unavailable")
     if gaps:
+        prev_verdict = js.get("js_code_verdict")
         js.update(
             is_verified_benign_js=False,
             intent_summary_vi="",
+            js_code_verdict="malicious_capability" if prev_verdict == "malicious_capability" else "unverified_script",
+            js_verdict_summary_vi=(
+                js.get("js_verdict_summary_vi")
+                if prev_verdict == "malicious_capability"
+                else "Khóa hoặc thân mã JavaScript chưa thể xác minh đầy đủ."
+            ),
             unverified_reasons=sorted(set(js.get("unverified_reasons", ())) | gaps),
         )
 
@@ -1587,6 +1623,24 @@ def semantic_graph_selection(
     return retained_nodes, retained_edges, new_indices[edge_index[:, retained_edges]]
 
 
+def effective_escaped_names(raw_pdf_bytes: bytes, ingest_data: dict[str, Any]) -> float:
+    password_locked = bool((ingest_data.get("encryption_analysis") or {}).get("password_locked", False))
+    evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
+    if (
+        not password_locked
+        and evasion_audit.get("hex_escaped_inspection_complete") is True
+        and evasion_audit.get("objstm_unpack_complete", True) is True
+        and not evasion_audit.get("hex_escaped_syntax_evasion")
+    ):
+        accounted_hex = _accounted_benign_hex_triggers(ingest_data)
+        return float(len(set(evasion_audit.get("hex_escaped_triggers") or ()) - accounted_hex))
+    return (
+        float(count_escaped_pdf_names(raw_pdf_bytes, max_bytes=max(MAX_PDF_BYTES, len(raw_pdf_bytes))))
+        if raw_pdf_bytes
+        else 0.0
+    )
+
+
 def reconcile_taxonomy_observations(
     observations: dict[str, str | None],
     ingest_data: dict[str, Any],
@@ -1600,9 +1654,10 @@ def reconcile_taxonomy_observations(
     evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
     hex_gap = _has_hex_escape_inspection_gap(evasion_audit, ingest_data=ingest_data)
     verified_benign_js = bool(js_semantics.get("is_verified_benign_js")) and not hex_gap
+    has_active_obs = any(val is not None for val in observations.values())
     if (
         verdict == "BENIGN"
-        and not triggers
+        and (not triggers or (has_active_obs and not (triggers - {"codec_inspection_limit"})))
         and evasion_audit.get("objstm_unpack_complete", True)
         and not password_locked
         and verified_benign_js

@@ -894,6 +894,7 @@ function renderThreatSnippet(threats, jsSemantics = null) {
       const intent =
         threat.intent_label_vi ||
         jsSemantics?.intent_summary_vi ||
+        jsSemantics?.js_verdict_summary_vi ||
         "Mã JavaScript hợp lệ (không có hành vi khai thác hay làm rối)";
       indicatorsEl.replaceChildren(
         dom(
@@ -912,7 +913,7 @@ function renderThreatSnippet(threats, jsSemantics = null) {
       applyJsThreatHighlights(snippetEl, indicators);
       indicatorsEl.textContent = indicators.length
         ? indicators.map((ind) => _INDICATOR_VI[ind] || ind).join(", ")
-        : "Không có dấu hiệu rủi ro cụ thể";
+        : jsSemantics?.js_verdict_summary_vi || "Mã JavaScript chưa xác minh an toàn";
     }
   } else {
     CSS.highlights?.clear();
@@ -1006,9 +1007,10 @@ function renderScanResult(data, cdrAudit = null) {
     : data.score_source === "neural_calibrated"
       ? "Điểm phân loại độc hại"
       : "Điểm dùng để kết luận";
-  rawScore.textContent = adjusted && Number.isFinite(data.raw_model_probability)
-    ? `Điểm mô hình ban đầu: ${(data.raw_model_probability * 100).toFixed(2)}%`
-    : "";
+  rawScore.textContent =
+    adjusted && Number.isFinite(data.raw_model_probability)
+      ? `Điểm mô hình ban đầu: ${(data.raw_model_probability * 100).toFixed(2)}%`
+      : "";
   rawScore.hidden = !rawScore.textContent;
   const probEl = document.getElementById("card-prob");
   probEl.className = isMal
@@ -1521,8 +1523,15 @@ function renderComponentInfluence(matrix, method) {
   }[method];
   if (!matrix?.length || !source) {
     tbody.replaceChildren(
-      dom("tr", {}, dom("td", { colspan: 4, class: "p-4 text-center text-on-surface-variant text-xs" },
-        "Chưa có số đo ảnh hưởng của đối tượng.")),
+      dom(
+        "tr",
+        {},
+        dom(
+          "td",
+          { colspan: 4, class: "p-4 text-center text-on-surface-variant text-xs" },
+          "Chưa có số đo ảnh hưởng của đối tượng.",
+        ),
+      ),
     );
     return;
   }
@@ -1552,7 +1561,8 @@ function renderComponentInfluence(matrix, method) {
           {
             type: "button",
             dataset: { graphNode: row.node_id },
-            class: "px-3 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-primary-container hover:text-white",
+            class:
+              "px-3 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-primary-container hover:text-white",
           },
           "Xem trên sơ đồ",
         ),
@@ -2098,9 +2108,10 @@ async function fetchSiemLogs() {
       const evLabel = eventViMap[entry.event] || entry.event || "--";
       const verLabel = verdictViMap[detail.verdict] || detail.verdict || "--";
       const rawOutcome = detail.action || detail.status || "";
-      const outcomeLabel = entry.event === "EML_INSPECTION"
-        ? mailOutcome(detail).label
-        : siemActionViMap[rawOutcome] || rawOutcome || "--";
+      const outcomeLabel =
+        entry.event === "EML_INSPECTION"
+          ? mailOutcome(detail).label
+          : siemActionViMap[rawOutcome] || rawOutcome || "--";
       const cols = [
         entry.event_id || "--",
         (entry.timestamp || "").replace("T", " ").substring(0, 19),
@@ -2169,7 +2180,11 @@ async function loadHealthTelemetry() {
     dot.className = ready ? "w-2 h-2 rounded-full bg-tertiary" : "w-2 h-2 rounded-full bg-amber-500";
     status.textContent = ready ? "Sẵn sàng kiểm tra" : "Kiểm tra giới hạn";
     status.className = ready ? "text-tertiary font-bold" : "text-amber-700 font-bold";
-    detail.textContent = ready ? "Đang hoạt động" : data.prediction_available ? "Thiếu thành phần phân tích" : "Chưa nạp mô hình";
+    detail.textContent = ready
+      ? "Đang hoạt động"
+      : data.prediction_available
+        ? "Thiếu thành phần phân tích"
+        : "Chưa nạp mô hình";
     footer.textContent = ready ? "Hệ thống hoạt động ổn định" : detail.textContent;
   } catch (err) {
     dot.className = "w-2 h-2 rounded-full bg-error";
