@@ -507,7 +507,12 @@ export function scanAssessment(data) {
     };
   }
   const detectedCount = taxonomy?.detected_count ?? 0;
-  const hasThreatScripts = Boolean(data.forensic_dossier?.threat_scripts?.length);
+  const rawScripts = data.forensic_dossier?.threat_scripts;
+  const verifiedBenignJs =
+    data.forensic_dossier?.js_semantics?.is_verified_benign_js === true &&
+    Boolean(rawScripts?.length) &&
+    rawScripts.every((s) => s && s.is_verified_benign === true);
+  const hasThreatScripts = Boolean(rawScripts?.length) && !verifiedBenignJs;
   const staticCheckClear =
     heads?.length &&
     detectedCount === 0 &&
@@ -579,11 +584,14 @@ const MAIL_ACTION_LABELS = {
 
 export function mailOutcome(data) {
   const raw = data.action_taken || data.action;
-  const action = data.unavailable_attachments > 0
-    ? "HELD_FOR_REVIEW"
-    : raw === "SANITIZED_ATTACHMENT" ? "DISARMED_AND_QUARANTINED"
-    : raw === "DELIVERED_CLEAN" ? "PASSED"
-    : raw;
+  const action =
+    data.unavailable_attachments > 0
+      ? "HELD_FOR_REVIEW"
+      : raw === "SANITIZED_ATTACHMENT"
+        ? "DISARMED_AND_QUARANTINED"
+        : raw === "DELIVERED_CLEAN"
+          ? "PASSED"
+          : raw;
   const tone = action === "PASSED" ? "success" : "warning";
   return { action, tone, label: MAIL_ACTION_LABELS[action] || "Chưa xác định trạng thái xử lý" };
 }
@@ -607,9 +615,10 @@ export function renderEMLInspectionResult(data) {
   } else if (action === "PASSED") {
     result = data.total_attachments > 0 ? "Không có tệp PDF vượt ngưỡng" : "Không có PDF đính kèm để kiểm tra";
   }
-  const badgeCls = tone === "success"
-    ? "px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-50 text-tertiary border border-emerald-200"
-    : "px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 text-amber-800";
+  const badgeCls =
+    tone === "success"
+      ? "px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-50 text-tertiary border border-emerald-200"
+      : "px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 text-amber-800";
 
   const tabCard = document.getElementById("mail-tab-result-card");
   if (tabCard) {

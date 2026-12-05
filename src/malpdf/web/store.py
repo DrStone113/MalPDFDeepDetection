@@ -72,7 +72,14 @@ class ScanJob:
                 "encryption_analysis": {
                     "password_locked": bool((dos.get("encryption_analysis") or {}).get("password_locked"))
                 },
-                "threat_scripts": [{}] if dos.get("threat_scripts") else [],
+                "js_semantics": {
+                    "is_verified_benign_js": bool((dos.get("js_semantics") or {}).get("is_verified_benign_js"))
+                },
+                "threat_scripts": [
+                    {"is_verified_benign": bool(s.get("is_verified_benign"))}
+                    for s in (dos.get("threat_scripts") or [])
+                    if isinstance(s, dict)
+                ],
             }
         return summary
 
