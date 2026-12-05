@@ -1,20 +1,23 @@
 {
   "contract_version": "pdf-transgraph-v4-regime-b",
   "fitted_on": "clean_split_20261122T064432Z+v32_benign_supplement_b",
-  "source_run": "run_20261201T142056641450Z_6ec88c0624b8",
-  "model_name": "pdf_transgraph_v4_1",
-  "model_display_name": "PDF-TransGraph v4.1",
+  "source_run": "run_20261205T093636091608Z_1d46e41bef90",
+  "conformal_run": "run_20261205T094131008461Z_1d46e41bef90",
+  "subset_b_run": "run_20261125T230323940118Z_ff03f69b39e7",
+  "adaptive_attack_run": "run_20261125T231808849819Z_ff03f69b39e7",
+  "model_name": "pdf_transgraph_v4_2",
+  "model_display_name": "PDF-TransGraph v4.2",
   "regime": "regime_b",
   "seed": 42,
-  "parameter_count": 783990,
+  "parameter_count": 959992,
   "temperature": 1.1255079908072954,
   "decision_threshold": 0.14614865354083442,
-  "weights_npz_sha256": "4f18421e6bc66cf84abac92f505b215ec0a01383a068c590a0347121662a832e",
-  "qualified_candidate_onnx_sha256": "62764c4c49fc39e1676533d62b952e3c2a8224eed3edf3911bea67e852ce262e",
+  "weights_npz_sha256": "ad4a1b3ebf42bef89f8014865c8360f41f4d7aa561112730ae12db6b18068211",
+  "qualified_candidate_onnx_sha256": "adc328fbabf2262b50d2734e91179945d6d0ceb9764cad79f33951a213c712af",
   "scaler_sha256": "af790a30acfcd513f4022c109d714cdb487327fdbbc88ccc3461d7de87834018",
   "scaler_arrays_sha256": "6aea3fa0f55deda109b0b7f615fe90dd97651f2f56f5345956e580ac83147b50",
   "conformal_calibration_filename": "conformal_calibration_v4.json",
-  "conformal_calibration_sha256": "fc4cbced4d2f5fd9ece935166ca295bc8e83ddc0ce8da051274359285c1c9a32",
+  "conformal_calibration_sha256": "b5cc81e7d3c5e5a812bee21521d01ec5211d59715413419874b0071ec9fddd38",
   "model_config": {
     "tab_dim": 29,
     "action_ir_dim": 24,
@@ -33,8 +36,8 @@
     "enable_tab": true,
     "enable_action_ir": true,
     "enable_spd_bias": true,
-    "enable_consensus_gate": false,
-    "consensus_gate_variant": "unweighted"
+    "enable_semantic_modality": true,
+    "semantic_dim": 28
   },
   "feature_names": [
     "lexical_AA",
@@ -159,10 +162,5 @@
     0.1476628974570371,
     1.0,
     1.0
-  ],
-  "source_namespace": "transgraph_v4_1",
-  "baseline_5seed_v4_0_run": "run_20261125T205245987520Z_ff03f69b39e7",
-  "conformal_run": "run_20261125T231916758600Z_ff03f69b39e7",
-  "subset_b_run": "run_20261125T230323940118Z_ff03f69b39e7",
-  "adaptive_attack_run": "run_20261125T231808849819Z_ff03f69b39e7"
+  ]
 }

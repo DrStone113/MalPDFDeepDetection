@@ -120,8 +120,10 @@ def test_pillar2_verified_benign_javascript(scanner, location, code):
     result = scanner.scan_bytes(_with_scripts(location, code), explain=True)
     assert result.forensic_dossier["js_semantics"]["is_verified_benign_js"]
     assert result.verdict == "BENIGN"
-    if location in ("names", "open"):
-        assert result.forensic_dossier["ast_semantic_calibration"]["applied"]
+    assert result.score_source == "neural_calibrated"
+    assert result.raw_model_probability == result.malware_probability
+    assert "ast_semantic_calibration" not in result.forensic_dossier
+    assert result.forensic_dossier["conformal_analysis"]["conformal_state"] == "CERTIFIED_BENIGN"
     assert result.malware_probability < scanner.decision_threshold
     assert result.threat_taxonomy["threat_label"] == "Clean.PDF.Verified"
     assert result.threat_taxonomy["severity"] == "SAFE"
@@ -383,9 +385,11 @@ def test_catalog_evidence_survives_padded_page_cap(scanner, phase2_variants, mon
     monkeypatch.setattr(scanner, "decision_threshold", 0.95)
     result = scanner.scan_bytes(raw)
     assert result.verdict == "MALICIOUS"
-    adjustment = result.forensic_dossier["anti_padding_subgraph_reconciliation"]
-    assert adjustment["applied"]
-    assert adjustment["diluted_prob"] < scanner.decision_threshold < adjustment["core_subgraph_prob"]
+    assert result.score_source == "neural_calibrated"
+    assert result.raw_model_probability == result.malware_probability
+    assert result.malware_probability > scanner.decision_threshold
+    assert "anti_padding_subgraph_reconciliation" not in result.forensic_dossier
+    assert result.forensic_dossier["conformal_analysis"]["conformal_state"] == "CERTIFIED_MALICIOUS"
 
 
 @pytest.mark.parametrize("seed", range(42, 47))

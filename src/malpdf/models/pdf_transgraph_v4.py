@@ -27,6 +27,12 @@ from malpdf.models.v4_graph_numpy import (
     MAX_SPD_HOPS as MAX_SPD_HOPS,
 )
 from malpdf.models.v4_graph_numpy import (
+    SEMANTIC_EVIDENCE_ACTIVE_DIM as SEMANTIC_EVIDENCE_ACTIVE_DIM,
+)
+from malpdf.models.v4_graph_numpy import (
+    SEMANTIC_EVIDENCE_V4_DIM as SEMANTIC_EVIDENCE_V4_DIM,
+)
+from malpdf.models.v4_graph_numpy import (
     SINK_NODE_TYPES as SINK_NODE_TYPES,
 )
 from malpdf.models.v4_graph_numpy import (
@@ -84,12 +90,17 @@ class TransGraphV4Config:
     enable_spd_bias: bool = True
     enable_consensus_gate: bool = False
     consensus_gate_variant: str = "unweighted"
+    enable_semantic_modality: bool = False
+    semantic_dim: int = SEMANTIC_EVIDENCE_V4_DIM
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
         if not self.enable_consensus_gate:
             out.pop("enable_consensus_gate", None)
             out.pop("consensus_gate_variant", None)
+        if not self.enable_semantic_modality:
+            out.pop("enable_semantic_modality", None)
+            out.pop("semantic_dim", None)
         return out
 
 
@@ -551,6 +562,111 @@ class ActionSubgraphIREncoderV4(nn.Module):
         return self.net(ir_x)
 
 
+class SemanticCrossModalIntegratorV4(nn.Module):
+    """Branchless Opset-17 cross-modal semantic integrator preserving exact structural calibration on neutral files."""
+
+    def __init__(
+        self,
+        semantic_dim: int = SEMANTIC_EVIDENCE_V4_DIM,
+        active_dim: int = SEMANTIC_EVIDENCE_ACTIVE_DIM,
+        hidden_dim: int = 128,
+        num_heads: int = 4,
+        dropout: float = 0.15,
+    ) -> None:
+        super().__init__()
+        if hidden_dim % num_heads != 0:
+            raise ValueError("hidden_dim_must_be_divisible_by_num_heads")
+        self.semantic_dim = semantic_dim
+        self.active_dim = active_dim
+        self.hidden_dim = hidden_dim
+        self.num_heads = num_heads
+        self.head_dim = hidden_dim // num_heads
+
+        self.sem_encoder = nn.Sequential(
+            nn.Linear(semantic_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+        )
+        self.q_proj = nn.Linear(hidden_dim, hidden_dim)
+        self.k_proj = nn.Linear(hidden_dim, hidden_dim)
+        self.v_proj = nn.Linear(hidden_dim, hidden_dim)
+        self.attn_out = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+        )
+        ctx_in_dim = hidden_dim * 3 + semantic_dim + 4
+        self.gate_mlp = nn.Sequential(
+            nn.Linear(ctx_in_dim, hidden_dim // 2),
+            nn.LayerNorm(hidden_dim // 2),
+            nn.GELU(),
+            nn.Linear(hidden_dim // 2, 1),
+        )
+        self.delta_mlp = nn.Sequential(
+            nn.Linear(ctx_in_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.LayerNorm(hidden_dim // 2),
+            nn.GELU(),
+            nn.Linear(hidden_dim // 2, 1),
+        )
+
+    def forward(
+        self,
+        e_tab: torch.Tensor,
+        e_graph: torch.Tensor,
+        e_ir: torch.Tensor,
+        mod_mask: torch.Tensor,
+        fused_struct: torch.Tensor,
+        struct_logits: torch.Tensor,
+        tab_aux_logits: torch.Tensor,
+        graph_aux_logits: torch.Tensor,
+        ir_aux_logits: torch.Tensor,
+        sem_x: torch.Tensor,
+        sem_active: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        bsz = sem_x.shape[0]
+        e_sem = self.sem_encoder(sem_x)
+        kv_tokens = torch.stack((e_tab, e_graph, e_ir), dim=1)
+        q = self.q_proj(e_sem).view(bsz, self.num_heads, 1, self.head_dim)
+        k = self.k_proj(kv_tokens).view(bsz, 3, self.num_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(kv_tokens).view(bsz, 3, self.num_heads, self.head_dim).transpose(1, 2)
+
+        scores = torch.matmul(q, k.transpose(-2, -1)) / (self.head_dim**0.5)
+        key_mask = mod_mask.unsqueeze(1).unsqueeze(2)
+        scores = torch.where(key_mask, scores, torch.full_like(scores, -1e9))
+        attn = F.softmax(scores, dim=-1)
+        ctx_raw = torch.matmul(attn, v).transpose(1, 2).contiguous().view(bsz, self.hidden_dim)
+        ctx_struct = self.attn_out(ctx_raw)
+
+        struct_probs = torch.stack(
+            (
+                torch.sigmoid(struct_logits.detach()),
+                torch.sigmoid(tab_aux_logits.detach()),
+                torch.sigmoid(graph_aux_logits.detach()),
+                torch.sigmoid(ir_aux_logits.detach()),
+            ),
+            dim=-1,
+        ).to(sem_x.dtype)
+        z_ctx = torch.cat((fused_struct, e_sem, ctx_struct, sem_x, struct_probs), dim=-1)
+        g_sem = torch.sigmoid(self.gate_mlp(z_ctx))
+        delta_z = 16.0 * torch.tanh(self.delta_mlp(z_ctx) / 16.0)
+
+        # Zero-activity mask guarantees exact bit-for-bit z_struct identity on clean/post-CDR files.
+        has_event = (sem_x[:, : self.active_dim].abs().sum(dim=-1, keepdim=True) > 1e-6).to(sem_x.dtype)
+        act_flag = (sem_active.reshape(bsz, 1).to(sem_x.dtype) > 0.5).to(sem_x.dtype)
+        eff_gate = act_flag * has_event * g_sem
+        sem_shift = (eff_gate * delta_z).squeeze(-1)
+        z_unified = (struct_logits.float() + sem_shift.float()).to(struct_logits.dtype)
+        return z_unified, eff_gate.squeeze(-1), sem_shift
+
+
 class PDFTransGraphV4(nn.Module):
     """Global Shortest-Path Graphormer + Tabular + Pure Topological Action-IR Multimodal Detector."""
 
@@ -611,6 +727,15 @@ class PDFTransGraphV4(nn.Module):
         if config.enable_consensus_gate:
             init_scale = 2.8 if config.consensus_gate_variant == "pbase_weighted" else 1.0
             self.consensus_log_scale = nn.Parameter(torch.tensor(init_scale))
+        if config.enable_semantic_modality:
+            self.semantic_integrator: SemanticCrossModalIntegratorV4 | None = SemanticCrossModalIntegratorV4(
+                semantic_dim=config.semantic_dim,
+                hidden_dim=h,
+                num_heads=config.num_heads,
+                dropout=config.dropout,
+            )
+        else:
+            self.semantic_integrator = None
 
         self.ssl_tab_mask_token = nn.Parameter(torch.zeros(config.tab_dim))
         self.ssl_tab_head = nn.Linear(h, config.tab_dim)
@@ -660,6 +785,8 @@ class PDFTransGraphV4(nn.Module):
         root_depth_pad: torch.Tensor,
         sink_dist_pad: torch.Tensor,
         summary_12: torch.Tensor,
+        semantic_features: torch.Tensor | None = None,
+        semantic_active: torch.Tensor | None = None,
         *,
         return_graph_details: bool = False,
     ) -> dict[str, torch.Tensor]:
@@ -722,14 +849,40 @@ class PDFTransGraphV4(nn.Module):
         ir_aux_logits = self.ir_aux_head(e_ir).squeeze(-1)
         if self.config.enable_consensus_gate:
             all_three = has_tab & graph_present & ir_present
-            logits, consensus_damp = self.apply_consensus_gate(
+            struct_logits, consensus_damp = self.apply_consensus_gate(
                 base_logits, tab_aux_logits, graph_aux_logits, ir_aux_logits, all_three
             )
         else:
-            logits = base_logits
+            struct_logits = base_logits
             consensus_damp = None
+
+        sem_gate: torch.Tensor | None = None
+        sem_delta: torch.Tensor | None = None
+        if self.semantic_integrator is not None and semantic_features is not None:
+            sem_act = (
+                semantic_active
+                if semantic_active is not None
+                else torch.ones((bsz, 1), device=device, dtype=semantic_features.dtype)
+            )
+            logits, sem_gate, sem_delta = self.semantic_integrator(
+                e_tab,
+                e_graph,
+                e_ir,
+                mod_mask,
+                fused,
+                struct_logits,
+                tab_aux_logits,
+                graph_aux_logits,
+                ir_aux_logits,
+                semantic_features,
+                sem_act,
+            )
+        else:
+            logits = struct_logits
+
         out = {
             "logits": logits,
+            "struct_logits": struct_logits,
             "weights": weights,
             "modality_mask": mod_mask,
             "fused": fused,
@@ -740,6 +893,9 @@ class PDFTransGraphV4(nn.Module):
             "graph_aux_logits": graph_aux_logits,
             "ir_aux_logits": ir_aux_logits,
         }
+        if sem_gate is not None and sem_delta is not None:
+            out["sem_gate"] = sem_gate
+            out["sem_delta"] = sem_delta
         if consensus_damp is not None:
             out["base_logits"] = base_logits
             out["consensus_damp"] = consensus_damp

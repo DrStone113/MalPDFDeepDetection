@@ -24,7 +24,13 @@ if str(PROD_ROOT) not in sys.path:
     sys.path.insert(0, str(PROD_ROOT))
 
 from malpdf.cdr.engine import is_navigation_destination
-from malpdf.models.v4_graph_numpy import collate_v4_numpy_feed, single_graph_tuple
+from malpdf.models.v4_graph_numpy import (
+    SEMANTIC_EVIDENCE_ACTIVE_DIM,
+    SEMANTIC_EVIDENCE_V4_DIM,
+    collate_v4_numpy_feed,
+    extract_semantic_evidence_v4_np,
+    single_graph_tuple,
+)
 from malpdf.scanner.conformal import (
     load_conformal_calibration,
     load_strict_candidate_conformal,
@@ -38,10 +44,13 @@ from malpdf.scanner.forensic import (
     _reconcile_semantic_verdict,
     binary_score_source,
     classify_prediction_confidence,
+    mark_verified_benign_js_nodes,
     observed_ast_distribution,
     semantic_graph_selection,
+    summarize_observed_static_indicators,
 )
 from malpdf.scanner.ingestion import InstantPDFIngestion
+from malpdf.scanner.static_evidence import compute_benign_structural_consistency
 from malpdf.scanner.threat_intel import ThreatIntelProvider, inspect_threat_intel
 from malpdf.scanner.uri_head import URILexicalHeadScorer
 from onnx_taxonomy import ONNXThreatTaxonomyClassifier
@@ -193,6 +202,12 @@ class ONNXMalPDFScannerEngine:
         self.node_in_dim = int(input_shapes["node_features"][-1])
         self.tabular_in_features = int(input_shapes["tabular_features"][-1])
         self.is_v4 = "action_ir_features" in input_shapes
+        self.uses_unified_semantic_v4 = bool(self.is_v4 and "semantic_features" in input_shapes)
+        if self.uses_unified_semantic_v4:
+            if "semantic_active" not in input_shapes:
+                raise ValueError("missing_semantic_active_onnx_input")
+            if int(input_shapes["semantic_features"][-1]) != SEMANTIC_EVIDENCE_V4_DIM:
+                raise ValueError("semantic_feature_dim_mismatch")
         if cand_v4_path is not None and not self.is_v4:
             raise ValueError("candidate_v4_contract_requires_v4_onnx")
         self.is_v3 = (not self.is_v4) and (self.tabular_in_features == 29)
@@ -260,6 +275,9 @@ class ONNXMalPDFScannerEngine:
 
         contract = self.ingestion.v4_contract if self.is_v4 else (self.ingestion.v3_contract if self.is_v3 else {})
         if self.is_v4:
+            expected_sem = bool((contract.get("model_config") or {}).get("enable_semantic_modality", False))
+            if expected_sem != self.uses_unified_semantic_v4:
+                raise ValueError("v4_contract_semantic_modality_mismatch")
             self.model_version = str(
                 contract.get("model_display_name") or binary_meta.get("model_version") or "PDF-TransGraph v4"
             )
@@ -348,11 +366,31 @@ class ONNXMalPDFScannerEngine:
         ei_np: np.ndarray,
         er_np: np.ndarray,
         graph_present: bool,
+        *,
+        sem_variants: list[tuple[np.ndarray, np.ndarray]] | None = None,
     ) -> np.ndarray:
         if self.is_v4:
             tab_cat = np.ascontiguousarray(np.concatenate([v[2] for v in variants], axis=0), dtype=np.float32)
             graphs_b = [single_graph_tuple(v[0], nt_np, ei_np, er_np, graph_present) for v in variants]
-            v4_feed = collate_v4_numpy_feed(tab_cat, graphs_b)
+            sem_cat: np.ndarray | None = None
+            act_cat: np.ndarray | None = None
+            if self.uses_unified_semantic_v4:
+                if sem_variants is not None:
+                    sem_cat = np.ascontiguousarray(
+                        np.concatenate([sv[0] for sv in sem_variants], axis=0), dtype=np.float32
+                    )
+                    act_cat = np.ascontiguousarray(
+                        np.concatenate([sv[1] for sv in sem_variants], axis=0), dtype=np.float32
+                    )
+                else:
+                    sem_cat = np.zeros((len(variants), SEMANTIC_EVIDENCE_V4_DIM), dtype=np.float32)
+                    act_cat = np.zeros((len(variants), 1), dtype=np.float32)
+            v4_feed = collate_v4_numpy_feed(
+                tab_cat,
+                graphs_b,
+                semantic_batch=sem_cat,
+                semantic_active_batch=act_cat,
+            )
             for idx_v, (_nf_v, tok_v, _tab_v) in enumerate(variants):
                 if tok_v.size > 0 and int(tok_v.reshape(-1)[0]) == -1:
                     v4_feed["action_ir_features"][idx_v] = 0.0
@@ -405,6 +443,9 @@ class ONNXMalPDFScannerEngine:
         feed: dict[str, np.ndarray],
         tokens: np.ndarray,
         graph_present: bool,
+        *,
+        sem_np: np.ndarray | None = None,
+        sem_act_np: np.ndarray | None = None,
     ) -> list[np.ndarray]:
         if self.is_v4:
             has_e = float(np.asarray(feed["has_edges"]).reshape(-1)[0]) > 0.5
@@ -415,7 +456,23 @@ class ONNXMalPDFScannerEngine:
                 ei_cur = np.zeros((2, 0), dtype=np.int64)
                 er_cur = np.zeros((0,), dtype=np.int64)
             g_tup = single_graph_tuple(feed["node_features"], feed["node_types"], ei_cur, er_cur, graph_present)
-            v4_feed = collate_v4_numpy_feed(feed["tabular_features"], [g_tup])
+            bsz = feed["tabular_features"].shape[0]
+            use_sem = (
+                (sem_np if sem_np is not None else np.zeros((bsz, SEMANTIC_EVIDENCE_V4_DIM), dtype=np.float32))
+                if self.uses_unified_semantic_v4
+                else None
+            )
+            use_act = (
+                (sem_act_np if sem_act_np is not None else np.zeros((bsz, 1), dtype=np.float32))
+                if self.uses_unified_semantic_v4
+                else None
+            )
+            v4_feed = collate_v4_numpy_feed(
+                feed["tabular_features"],
+                [g_tup],
+                semantic_batch=use_sem,
+                semantic_active_batch=use_act,
+            )
             raw_outs = self.bin_session.run(outputs, v4_feed)
             if outputs is None and len(raw_outs) == 4:
                 pair_attn = np.asarray(raw_outs[2], dtype=np.float32)
@@ -448,6 +505,9 @@ class ONNXMalPDFScannerEngine:
         real_edges: bool,
         graph_present: bool,
         observed_ast: list[float],
+        *,
+        sem_np: np.ndarray | None = None,
+        sem_act_np: np.ndarray | None = None,
     ) -> tuple[list[float | None], list[float], list[float], list[float | None], dict[str, float]]:
         n_nodes = nf_np.shape[0]
         priority_nodes: list[int] = []
@@ -492,7 +552,14 @@ class ONNXMalPDFScannerEngine:
             variants.append((nf_np + noise_nf, tok_np, tab_np + noise_tab))
             noise_norms.append(math.sqrt(float(np.sum(noise_nf * noise_nf)) + float(np.sum(noise_tab * noise_tab))))
 
-        batch_logits = self._batched_ort_logits(variants, nt_np, ei_np, er_np, graph_present)
+        sem_main_vars = (
+            [(sem_np, sem_act_np)] * len(variants)
+            if (self.uses_unified_semantic_v4 and sem_np is not None and sem_act_np is not None)
+            else None
+        )
+        batch_logits = self._batched_ort_logits(
+            variants, nt_np, ei_np, er_np, graph_present, sem_variants=sem_main_vars
+        )
         batch_probs = _sigmoid_array(batch_logits / self.temperature)
 
         raw_node_imp = np.zeros((n_nodes,), dtype=np.float64)
@@ -544,12 +611,18 @@ class ONNXMalPDFScannerEngine:
             for idx_t in top_t_indices:
                 masked_tab[0, int(idx_t)] = 0.0
 
+        sem_fid_vars = (
+            [(sem_np, sem_act_np), (np.zeros_like(sem_np), np.zeros_like(sem_act_np))]
+            if (self.uses_unified_semantic_v4 and sem_np is not None and sem_act_np is not None)
+            else None
+        )
         fid_logits = self._batched_ort_logits(
             [(kept_nf, tok_np, kept_tab), (masked_nf, masked_tok, masked_tab)],
             nt_np,
             ei_np,
             er_np,
             graph_present,
+            sem_variants=sem_fid_vars,
         )
         fid_probs = _sigmoid_array(fid_logits / self.temperature)
         suff_prob = float(fid_probs[0])
@@ -748,6 +821,17 @@ class ONNXMalPDFScannerEngine:
         )
         ingest_data["uri_ml_analysis"] = uri_ml_analysis
         static_dossier["uri_ml_analysis"] = uri_ml_analysis
+        sem_np: np.ndarray | None = None
+        sem_act_np: np.ndarray | None = None
+        if self.uses_unified_semantic_v4:
+            sem_np, sem_act_np = extract_semantic_evidence_v4_np(ingest_data)
+            ingest_data["benign_structural_consistency"] = compute_benign_structural_consistency(ingest_data)
+            static_summary = {
+                "reasons": summarize_observed_static_indicators(ingest_data),
+                "overrode_neural_verdict": False,
+            }
+            ingest_data["static_evidence_summary"] = static_summary
+            static_dossier["static_evidence_summary"] = static_summary
         es_np, ed_np, er_feed, em_np, he_np, real_edges = self._prepare_single_edges(ei_np, er_np)
         model_inputs = {
             "node_features": nf_np,
@@ -760,6 +844,12 @@ class ONNXMalPDFScannerEngine:
             "batch": b_np,
             "tabular_features": tab_np,
         }
+
+        run_bin_kw = (
+            {"sem_np": sem_np, "sem_act_np": sem_act_np}
+            if getattr(self._run_binary, "__func__", None) is ONNXMalPDFScannerEngine._run_binary
+            else {}
+        )
 
         def counterfactual(nodes: list[int], columns: list[int], baselines: list[float]) -> float:
             kept_nodes, kept_edges, edge_index = semantic_graph_selection(len(nf_np), ei_np, nodes)
@@ -783,6 +873,7 @@ class ONNXMalPDFScannerEngine:
                 },
                 np.zeros_like(tok_np) if columns else tok_np,
                 graph_present,
+                **run_bin_kw,
             )[0]
             return float(logits.reshape(-1)[0])
 
@@ -796,18 +887,43 @@ class ONNXMalPDFScannerEngine:
             model_inputs,
             tok_np,
             graph_present,
+            **run_bin_kw,
         )
         raw_logit = float(np.asarray(logits_arr).reshape(-1)[0])
         raw_prob = _calibrated_probability(raw_logit, self.temperature)
-        logit_val, prob = _reconcile_semantic_verdict(
-            ingest_data,
-            raw_logit,
-            raw_prob,
-            self.decision_threshold,
-            self.temperature,
-            self.uses_regime_b,
-            counterfactual,
-        )
+        if self.uses_unified_semantic_v4:
+            if (ingest_data.get("threat_intel") or {}).get("hit"):
+                prob = max(raw_prob, min(0.995, max(0.92, self.decision_threshold + 0.35)))
+                logit_val = math.log(prob / (1.0 - prob)) * self.temperature
+                ingest_data["semantic_verdict_enforcement"] = {
+                    "raw_prob": round(raw_prob, 4),
+                    "enforced_prob": round(prob, 4),
+                    "score_source": "threat_intel_blocklist",
+                    "reasons": ["offline_threat_intel"],
+                }
+            elif password_locked and raw_prob >= self.decision_threshold:
+                prob = self.decision_threshold / 2.0
+                logit_val = math.log(prob / (1.0 - prob)) * self.temperature
+                ingest_data["semantic_verdict_enforcement"] = {
+                    "raw_prob": round(raw_prob, 4),
+                    "enforced_prob": round(prob, 4),
+                    "score_source": "password_locked_policy",
+                    "reasons": ["password_locked_structure_uninspected"],
+                }
+            else:
+                logit_val, prob = raw_logit, raw_prob
+                if prob < self.decision_threshold:
+                    mark_verified_benign_js_nodes(ingest_data)
+        else:
+            logit_val, prob = _reconcile_semantic_verdict(
+                ingest_data,
+                raw_logit,
+                raw_prob,
+                self.decision_threshold,
+                self.temperature,
+                self.uses_regime_b,
+                counterfactual,
+            )
 
         raw_recs = ingest_data.get("raw_records", [])
         verdict = "MALICIOUS" if prob >= self.decision_threshold else "BENIGN"
@@ -849,6 +965,8 @@ class ONNXMalPDFScannerEngine:
                 real_edges=real_edges,
                 graph_present=graph_present,
                 observed_ast=observed_ast_distribution(ingest_data) if self.uses_regime_b else [],
+                sem_np=sem_np,
+                sem_act_np=sem_act_np,
             )
             forensic_dossier = self.forensic.explain(
                 ingest_data,
@@ -1059,7 +1177,15 @@ class ONNXMalPDFScannerEngine:
                                         action = annot[ak]
                                         if not isinstance(action, pikepdf.Dictionary) or not (
                                             str(action.get("/S", ""))
-                                            in ("/JavaScript", "/Launch", "/SubmitForm", "/ImportData", "/GoToE")
+                                            in (
+                                                "/JavaScript",
+                                                "/Launch",
+                                                "/SubmitForm",
+                                                "/ImportData",
+                                                "/GoToE",
+                                                "/GoToR",
+                                                "/URI",
+                                            )
                                             or "/JS" in action
                                         ):
                                             continue
@@ -1114,6 +1240,15 @@ class ONNXMalPDFScannerEngine:
         tab_np = np.ascontiguousarray(ingest_data[tab_key], dtype=np.float32)
 
         graph_present = ingest_data.get("graph_present", True)
+        abl_sem_np: np.ndarray | None = None
+        abl_sem_act: np.ndarray | None = None
+        if self.uses_unified_semantic_v4:
+            pw_locked = bool((ingest_data.get("encryption_analysis") or {}).get("password_locked"))
+            ingest_data["uri_ml_analysis"] = self.uri_head.score_pdf_uris(
+                () if pw_locked else (ingest_data.get("extracted_uris") or ()),
+                qr_uris=() if pw_locked else ((ingest_data.get("qr_analysis") or {}).get("decoded_uris") or ()),
+            )
+            abl_sem_np, abl_sem_act = extract_semantic_evidence_v4_np(ingest_data)
         es_np, ed_np, er_feed, em_np, he_np, _ = self._prepare_single_edges(ei_np, er_np)
         base_logits = self._run_binary(
             ["logits"],
@@ -1130,6 +1265,8 @@ class ONNXMalPDFScannerEngine:
             },
             tok_np,
             graph_present,
+            sem_np=abl_sem_np,
+            sem_act_np=abl_sem_act,
         )[0]
         logit_before = float(np.asarray(base_logits).reshape(-1)[0])
         prob_before = _sigmoid_scalar(logit_before / self.temperature)
@@ -1221,7 +1358,7 @@ class ONNXMalPDFScannerEngine:
                 verdict_after = chosen_res.verdict
                 energy_after = chosen_res.ood_score
                 bounded_prob = min(max(prob_after, 1e-7), 1.0 - 1e-7)
-                logit_after = math.log(bounded_prob / (1.0 - bounded_prob))
+                logit_after = math.log(bounded_prob / (1.0 - bounded_prob)) * self.temperature
                 prob_delta = round(prob_after - prob_before, 4)
                 latency_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
                 actual_excised_nodes = len(chosen_excised_nodes)
@@ -1303,6 +1440,18 @@ class ONNXMalPDFScannerEngine:
             ablated_ei = ei_np
             ablated_er = er_np
 
+        abl_sem_masked = abl_sem_np.copy() if abl_sem_np is not None else None
+        if abl_sem_masked is not None:
+            total_triggers = sum(1 for r in raw_recs if r.get("is_threat_trigger"))
+            if is_trigger_node and (ablate_mode != "surgical" or total_triggers <= 1):
+                abl_sem_masked[:, :SEMANTIC_EVIDENCE_ACTIVE_DIM] = 0.0
+            elif target_kind == "script":
+                abl_sem_masked[:, :9] = 0.0
+            elif target_kind == "annotation":
+                abl_sem_masked[:, 11:16] = 0.0
+            elif target_kind in ("action", "filespec"):
+                abl_sem_masked[:, 16:19] = 0.0
+
         a_es, a_ed, a_er, a_em, a_he, _ = self._prepare_single_edges(ablated_ei, ablated_er)
         abl_logits = self._run_binary(
             ["logits"],
@@ -1319,6 +1468,8 @@ class ONNXMalPDFScannerEngine:
             },
             ablated_tok,
             graph_present,
+            sem_np=abl_sem_masked,
+            sem_act_np=abl_sem_act,
         )[0]
         logit_after = float(np.asarray(abl_logits).reshape(-1)[0])
         prob_after = _sigmoid_scalar(logit_after / self.temperature)

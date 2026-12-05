@@ -10,7 +10,7 @@ from production.onnx_engine import ONNXMalPDFScannerEngine
 import pytest
 
 from malpdf.cdr.engine import PDFDisarmer
-from malpdf.cdr.fixtures import load_real_benign_bytes
+from malpdf.cdr.fixtures import load_real_benign_bytes, load_real_threat_bytes
 from malpdf.scanner.engine import MalPDFScannerEngine
 from malpdf.scanner.forensic import is_file_scheme_uri, is_suspicious_uri
 from malpdf.scanner.uri_lexical import (
@@ -1512,7 +1512,8 @@ def test_v4_2_3_policy_fusion_hex_escape_and_passive_uri_hardening(
     for eng in engines:
         mal_dup = eng.scan_bytes(dup_kids_attack, explain=True)
         assert mal_dup.verdict == "MALICIOUS"
-        assert "hex_escaped_trigger_evasion" in mal_dup.forensic_dossier["semantic_verdict_enforcement"]["reasons"]
+        assert mal_dup.score_source == "neural_calibrated"
+        assert "hex_escaped_trigger_evasion" in mal_dup.forensic_dossier["static_evidence_summary"]["reasons"]
 
     jpeg_with_hash = (
         b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00"
@@ -1583,7 +1584,8 @@ def test_v4_2_3_policy_fusion_hex_escape_and_passive_uri_hardening(
         mal_unfilt = eng.scan_bytes(unfiltered_smug, explain=True)
         assert mal_unfilt.verdict == "MALICIOUS"
         ctx_m = explainer.build_compact_llm_context(mal_unfilt.to_dict())
-        assert "hex_escaped_trigger_evasion" in ctx_m["policy_fusion_reasons"]
+        assert ctx_m["policy_fusion_reasons"] == []
+        assert "hex_escaped_trigger_evasion" in ctx_m["static_evidence_reasons"]
 
     def make_flate_contents_pdf(trailing_bytes: bytes) -> bytes:
         with pikepdf.open(io.BytesIO(load_real_benign_bytes())) as pdf:
@@ -1603,7 +1605,8 @@ def test_v4_2_3_policy_fusion_hex_escape_and_passive_uri_hardening(
         assert eng.scan_bytes(clean_flate_pad, explain=False).verdict == "BENIGN"
         mal_pad = eng.scan_bytes(evil_flate_pad, explain=True)
         assert mal_pad.verdict == "MALICIOUS"
-        assert "codec_anomaly" in mal_pad.forensic_dossier["semantic_verdict_enforcement"]["reasons"]
+        assert mal_pad.score_source == "neural_calibrated"
+        assert "codec_anomaly" in mal_pad.forensic_dossier["static_evidence_summary"]["reasons"]
 
     def _extract_pdf_text(raw_pdf: bytes) -> str:
         from pypdf import PdfReader
@@ -1718,3 +1721,253 @@ def test_v4_2_3_policy_fusion_hex_escape_and_passive_uri_hardening(
         with pikepdf.open(io.BytesIO(disarmed_bad)) as p_dis:
             rem_annots = list(p_dis.pages[0].get("/Annots") or [])
             assert all("/URI" not in (ann.get("/A") or {}) for ann in rem_annots)
+
+
+def test_unified_v4_2_maker_checker_adversarial_regressions(
+    engines: tuple[MalPDFScannerEngine, ONNXMalPDFScannerEngine],
+) -> None:
+    import hashlib
+
+    from malpdf.scanner.threat_intel import StaticBlocklistProvider
+
+    base_benign = load_real_benign_bytes()
+
+    # Case 1a: phishing /Link /URI + passive /AcroForm/XFA must NOT let xfa_passive mask phishing
+    with pikepdf.open(io.BytesIO(base_benign)) as pdf:
+        pdf.pages[0]["/Annots"] = pikepdf.Array(
+            [
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, 700, 300, 720]),
+                        A=pikepdf.Dictionary(
+                            S=pikepdf.Name.URI,
+                            URI=pikepdf.String("https://microsoft-login-verify.xyz/signin"),
+                        ),
+                    )
+                )
+            ]
+        )
+        xfa_stream = pdf.make_stream(
+            b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template><subform name="f1"/></template></xdp:xdp>'
+        )
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([]), XFA=xfa_stream)
+        b1a = io.BytesIO()
+        pdf.save(b1a)
+    raw_1a = b1a.getvalue()
+    for eng in engines:
+        r1a = eng.scan_bytes(raw_1a, explain=False)
+        assert r1a.verdict == "MALICIOUS"
+        assert r1a.score_source == "neural_calibrated"
+
+    # Case 1b: phishing /Link /URI diluted by 4 authoritative doi.org links across >=2 pages
+    with pikepdf.open(io.BytesIO(base_benign)) as pdf, pikepdf.open(io.BytesIO(base_benign)) as donor:
+        while len(pdf.pages) < 2:
+            pdf.pages.extend(donor.pages)
+        annots = [
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.Annot,
+                    Subtype=pikepdf.Name.Link,
+                    Rect=pikepdf.Array([72, 700, 300, 720]),
+                    A=pikepdf.Dictionary(
+                        S=pikepdf.Name.URI,
+                        URI=pikepdf.String("https://microsoft-login-verify.xyz/signin?user=victim"),
+                    ),
+                )
+            )
+        ]
+        for idx in range(4):
+            annots.append(
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, 600 - idx * 25, 300, 620 - idx * 25]),
+                        A=pikepdf.Dictionary(
+                            S=pikepdf.Name.URI,
+                            URI=pikepdf.String(f"https://doi.org/10.1145/3548606.3560{idx}"),
+                        ),
+                    )
+                )
+            )
+        pdf.pages[0]["/Annots"] = pikepdf.Array(annots)
+        b1b = io.BytesIO()
+        pdf.save(b1b)
+    raw_1b = b1b.getvalue()
+    for eng in engines:
+        r1b = eng.scan_bytes(raw_1b, explain=False)
+        assert r1b.verdict == "MALICIOUS"
+
+    # Case 2: 10-page PDF with /Launch /F (report.pdf#app.exe) must NOT pass passive companion launch check
+    def add_hash_exe_launch(pdf: pikepdf.Pdf) -> None:
+        pdf.pages[0]["/Annots"] = pikepdf.Array(
+            [
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, 700, 300, 720]),
+                        A=pikepdf.Dictionary(
+                            S=pikepdf.Name.Launch,
+                            F=pikepdf.String("report.pdf#app.exe"),
+                        ),
+                    )
+                )
+            ]
+        )
+
+    raw_2 = _mutate_benign_pdf(add_hash_exe_launch, min_pages=10)
+    for eng in engines:
+        assert eng.ingestion.ingest(raw_2)["structural_audit"]["verified_passive_companion_launch"] is False
+        r2 = eng.scan_bytes(raw_2, explain=False)
+        assert r2.verdict == "MALICIOUS"
+
+    # Case 3: 256 benign doi.org /Link annotations flooding cap before #257 phishing /URI
+    with pikepdf.open(io.BytesIO(base_benign)) as pdf:
+        flood_annots = [
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.Annot,
+                    Subtype=pikepdf.Name.Link,
+                    Rect=pikepdf.Array([10, 10, 30, 20]),
+                    A=pikepdf.Dictionary(
+                        S=pikepdf.Name.URI,
+                        URI=pikepdf.String(f"https://doi.org/10.1000/ref_{idx}"),
+                    ),
+                )
+            )
+            for idx in range(256)
+        ]
+        flood_annots.append(
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.Annot,
+                    Subtype=pikepdf.Name.Link,
+                    Rect=pikepdf.Array([72, 700, 300, 720]),
+                    A=pikepdf.Dictionary(
+                        S=pikepdf.Name.URI,
+                        URI=pikepdf.String("https://paypal-security-check.xyz/signin?account=verify"),
+                    ),
+                )
+            )
+        )
+        pdf.pages[0]["/Annots"] = pikepdf.Array(flood_annots)
+        b3 = io.BytesIO()
+        pdf.save(b3)
+    raw_3 = b3.getvalue()
+    for eng in engines:
+        r3 = eng.scan_bytes(raw_3, explain=False)
+        assert r3.verdict == "MALICIOUS"
+
+    # Case 4: Cyclic /Root/Names/JavaScript /Kids [self] must terminate cleanly without RecursionError
+    with pikepdf.open(io.BytesIO(base_benign)) as pdf:
+        cyclic_node = pdf.make_indirect(pikepdf.Dictionary())
+        cyclic_node["/Kids"] = pikepdf.Array([cyclic_node])
+        pdf.Root.Names = pikepdf.Dictionary(JavaScript=cyclic_node)
+        b4 = io.BytesIO()
+        pdf.save(b4)
+    raw_4 = b4.getvalue()
+    for eng in engines:
+        r4 = eng.scan_bytes(raw_4, explain=False)
+        assert r4.prediction_available is True
+
+    # Case 5: Password-locked PDF matching explicit StaticBlocklistProvider SHA-256 must return MALICIOUS
+    with pikepdf.open(io.BytesIO(base_benign)) as pdf:
+        b5 = io.BytesIO()
+        pdf.save(b5, encryption=pikepdf.Encryption(user="secret123", owner="owner123", R=4))
+    raw_5 = b5.getvalue()
+    sha_5 = hashlib.sha256(raw_5).hexdigest()
+    provider = StaticBlocklistProvider(sha256_blocklist={sha_5})
+    for eng in engines:
+        prev_ti = eng.threat_intel
+        eng.threat_intel = provider
+        try:
+            r5 = eng.scan_bytes(raw_5, explain=False)
+            assert r5.verdict == "MALICIOUS"
+            assert r5.score_source == "threat_intel_blocklist"
+        finally:
+            eng.threat_intel = prev_ti
+
+    # Case 6: 256 doi.org links + ML-only OR-gate link (#257) AND 1-page 2x doi.org dilution
+    ml_only_or_uri = "https://xq92-m4k1p.top/k81/d/index.php?e=1"
+    with pikepdf.open(io.BytesIO(base_benign)) as pdf:
+        flood_ml = [
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.Annot,
+                    Subtype=pikepdf.Name.Link,
+                    Rect=pikepdf.Array([10, 10, 30, 20]),
+                    A=pikepdf.Dictionary(
+                        S=pikepdf.Name.URI,
+                        URI=pikepdf.String(f"https://doi.org/10.1000/ref_{idx}"),
+                    ),
+                )
+            )
+            for idx in range(256)
+        ]
+        flood_ml.append(
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.Annot,
+                    Subtype=pikepdf.Name.Link,
+                    Rect=pikepdf.Array([72, 700, 300, 720]),
+                    A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String(ml_only_or_uri)),
+                )
+            )
+        )
+        pdf.pages[0]["/Annots"] = pikepdf.Array(flood_ml)
+        b6a = io.BytesIO()
+        pdf.save(b6a)
+    raw_6a = b6a.getvalue()
+
+    with pikepdf.open(io.BytesIO(base_benign)) as pdf:
+        pdf.pages[0]["/Annots"] = pikepdf.Array(
+            [
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, 700, 300, 720]),
+                        A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String(ml_only_or_uri)),
+                    )
+                ),
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, 660, 300, 680]),
+                        A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://doi.org/10.1000/ref_0")),
+                    )
+                ),
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, 620, 300, 640]),
+                        A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://doi.org/10.1000/ref_1")),
+                    )
+                ),
+            ]
+        )
+        b6b = io.BytesIO()
+        pdf.save(b6b)
+    raw_6b = b6b.getvalue()
+
+    raw_threat = load_real_threat_bytes()
+    sha_threat = hashlib.sha256(raw_threat).hexdigest()
+    threat_provider = StaticBlocklistProvider(sha256_blocklist={sha_threat})
+
+    for eng in engines:
+        assert eng.scan_bytes(raw_6a, explain=False).verdict == "MALICIOUS"
+        assert eng.scan_bytes(raw_6b, explain=False).verdict == "MALICIOUS"
+        prev_ti = eng.threat_intel
+        eng.threat_intel = threat_provider
+        try:
+            rt = eng.scan_bytes(raw_threat, explain=False)
+            assert rt.verdict == "MALICIOUS"
+            assert rt.score_source == "threat_intel_blocklist"
+            assert rt.forensic_dossier["conformal_analysis"]["score_source"] == "threat_intel_blocklist"
+        finally:
+            eng.threat_intel = prev_ti

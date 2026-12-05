@@ -143,7 +143,7 @@ def test_production_web_service_endpoints_and_cdr_integrity() -> None:
     assert r_health.status_code == 200
     health_json = r_health.json()
     expected_scanner = ONNXMalPDFScannerEngine()
-    assert expected_scanner.model_version == "PDF-TransGraph v4.1"
+    assert expected_scanner.model_version == "PDF-TransGraph v4.2"
     assert health_json["runtime"] == "onnxruntime"
     assert health_json["model"] == (
         f"{expected_scanner.model_version} (23D ONNX)" if expected_scanner.is_v4 else "PDF-TransGraph v3.2b (23D ONNX)"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
@@ -65,6 +66,22 @@ EXPECTED_MULTILABEL_V4_ONNX_INPUTS: tuple[str, ...] = (
     "aux_telemetry_features",
 )
 EXPECTED_MULTILABEL_V4_ONNX_OUTPUTS: tuple[str, ...] = ("label_logits", "mal_logit")
+EXPECTED_UNIFIED_V4_ONNX_INPUTS: tuple[str, ...] = (
+    "tabular_features",
+    "action_ir_features",
+    "action_ir_active",
+    "node_features",
+    "node_types",
+    "deg_features",
+    "node_pad_mask",
+    "spd",
+    "direct_rel",
+    "root_depth",
+    "sink_dist",
+    "summary_12",
+    "semantic_features",
+    "semantic_active",
+)
 
 NUM_NODE_TYPES = 9
 NUM_BASE_RELATIONS = 8
@@ -73,6 +90,75 @@ MAX_SPD_HOPS = 8
 SPD_UNREACHABLE = MAX_SPD_HOPS + 1
 ACTION_IR_DIM = 24
 AUX_TELEMETRY_V4_DIM = 16
+SEMANTIC_EVIDENCE_V4_DIM = 28
+SEMANTIC_EVIDENCE_ACTIVE_DIM = 22
+
+SEMANTIC_EVIDENCE_V4_NAMES: tuple[str, ...] = (
+    "js_has_scripts",
+    "js_verified_benign",
+    "js_log1p_ast_nodes",
+    "js_log1p_ast_depth",
+    "js_log1p_ast_loops",
+    "js_log1p_computed_members",
+    "js_call_ratio",
+    "js_log1p_mal_indicators",
+    "js_has_flow_or_launch_url",
+    "xfa_verified_passive",
+    "xfa_active_or_anomaly",
+    "uri_gated_ml_prob",
+    "uri_or_eligible_prob",
+    "uri_interactive_suspicious_flag",
+    "uri_severe_corroboration_flag",
+    "qr_suspicious_flag",
+    "active_launch_flag",
+    "active_gotor_or_unc_flag",
+    "active_attach_or_3d_flag",
+    "polyglot_or_diff_flag",
+    "hex_escape_or_codec_flag",
+    "critical_sig_or_benign_nav",
+    "doc_log1p_pages",
+    "uri_log1p_total_count",
+    "uri_auth_institution_ratio",
+    "uri_prose_only_ratio",
+    "benign_structural_consistency",
+    "js_observed",
+)
+
+_AUTH_INSTITUTION_EXACT_HOSTS: frozenset[str] = frozenset(
+    {
+        "ietf.org",
+        "rfc-editor.org",
+        "iana.org",
+        "arxiv.org",
+        "doi.org",
+        "dx.doi.org",
+        "nist.gov",
+        "nasa.gov",
+        "federalregister.gov",
+        "govinfo.gov",
+        "regulations.gov",
+        "w3.org",
+        "iso.org",
+        "ieee.org",
+        "acm.org",
+    }
+)
+_AUTH_INSTITUTION_SUFFIXES: tuple[str, ...] = (
+    ".gov",
+    ".mil",
+    ".edu",
+    ".gov.uk",
+    ".europa.eu",
+    ".ietf.org",
+    ".rfc-editor.org",
+    ".arxiv.org",
+    ".doi.org",
+    ".nist.gov",
+    ".nasa.gov",
+    ".federalregister.gov",
+    ".govinfo.gov",
+    ".regulations.gov",
+)
 
 AUX_TELEMETRY_V4_NAMES: tuple[str, ...] = (
     "log1p_lexical_acroform",
@@ -273,6 +359,9 @@ def extract_single_graph_action_ir_np(
 def collate_v4_numpy_feed(
     tab_batch: np.ndarray,
     graphs_batch: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None],
+    *,
+    semantic_batch: np.ndarray | None = None,
+    semantic_active_batch: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Build branchless ONNX input feed dictionary (always N >= 1) for PDFTransGraphV4."""
     bsz = int(tab_batch.shape[0])
@@ -324,7 +413,7 @@ def collate_v4_numpy_feed(
             np.array([*type_cnts.tolist(), float(n), float(len(v_es)), orphan_cnt], dtype=np.float32)
         )
 
-    return {
+    feed: dict[str, np.ndarray] = {
         "tabular_features": np.ascontiguousarray(tab_batch, dtype=np.float32),
         "action_ir_features": np.ascontiguousarray(ir_batch, dtype=np.float32),
         "action_ir_active": np.ascontiguousarray(ir_active, dtype=np.float32),
@@ -338,6 +427,17 @@ def collate_v4_numpy_feed(
         "sink_dist": np.ascontiguousarray(sd_pad, dtype=np.int64),
         "summary_12": np.ascontiguousarray(sum_12, dtype=np.float32),
     }
+    if semantic_batch is not None:
+        sem_arr = np.ascontiguousarray(semantic_batch, dtype=np.float32)
+        if sem_arr.shape != (bsz, SEMANTIC_EVIDENCE_V4_DIM):
+            raise ValueError(f"invalid_semantic_batch_shape:{sem_arr.shape}")
+        if semantic_active_batch is None:
+            sem_act = np.ones((bsz, 1), dtype=np.float32)
+        else:
+            sem_act = np.ascontiguousarray(semantic_active_batch, dtype=np.float32).reshape(bsz, 1)
+        feed["semantic_features"] = sem_arr
+        feed["semantic_active"] = sem_act
+    return feed
 
 
 def single_graph_tuple(
@@ -667,3 +767,290 @@ def build_runtime_multilabel_v4_feed_np(
         has_parser_or_stream_anomaly=has_struct_anom,
     )
     return {**base_feed, "aux_telemetry_features": aux_16}
+
+
+def _is_authoritative_institution_uri(raw_uri: str) -> bool:
+    if not raw_uri or "@" in raw_uri or "\\" in raw_uri:
+        return False
+    try:
+        parts = urlsplit(raw_uri.strip())
+        if parts.scheme.lower() not in {"http", "https"}:
+            return False
+        host = unquote(parts.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return host in _AUTH_INSTITUTION_EXACT_HOSTS or host.endswith(_AUTH_INSTITUTION_SUFFIXES)
+
+
+def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    """Extract 28D bounded semantic evidence [1, 28] and activity mask [1, 1] for unified PDFTransGraphV4."""
+    sem = np.zeros((1, SEMANTIC_EVIDENCE_V4_DIM), dtype=np.float32)
+    encryption = ingest_data.get("encryption_analysis") or {}
+    if encryption.get("password_locked", False):
+        return sem, np.zeros((1, 1), dtype=np.float32)
+
+    from malpdf.scanner.forensic import (
+        _has_hex_escaped_triggers,
+        invalidate_incomplete_javascript_verification,
+    )
+    from malpdf.scanner.static_evidence import compute_benign_structural_consistency
+
+    invalidate_incomplete_javascript_verification(ingest_data)
+    records = ingest_data.get("raw_records") or []
+    raw_tokens = ingest_data.get("raw_tokens") or {}
+    non_js = set(ingest_data.get("non_js_triggers") or ())
+    structural_audit = ingest_data.get("structural_audit") or {}
+    js_sem = ingest_data.get("js_semantics") or {}
+    ast_stats = ingest_data.get("ast_stats") or {}
+    extracted_scripts = ingest_data.get("extracted_scripts") or []
+    xfa = ingest_data.get("xfa_analysis") or {}
+    phishing = ingest_data.get("phishing_analysis") or {}
+    qr = ingest_data.get("qr_analysis") or {}
+    uri_ml = ingest_data.get("uri_ml_analysis") or {}
+    polyglot = ingest_data.get("polyglot_analysis") or {}
+    diff = ingest_data.get("differential_analysis") or {}
+    codec_anomalies = ingest_data.get("codec_anomalies") or []
+    evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
+    sig_matches = ingest_data.get("signature_matches") or ()
+    extracted_uris = ingest_data.get("extracted_uris") or ()
+    pages_count = max(int(ingest_data.get("pages_count") or 1), 1)
+
+    unver_js_reasons = set(js_sem.get("unverified_reasons") or ())
+    js_has_scripts = (
+        bool(js_sem.get("has_scripts"))
+        or len(extracted_scripts) > 0
+        or ("javascript_body_unavailable" in non_js)
+        or ("javascript_body_unavailable" in unver_js_reasons)
+        or any(r.get("kind") == "script" or r.get("action_type") == "/JavaScript" for r in records)
+    )
+    js_verified_benign = bool(js_sem.get("is_verified_benign_js")) and ("catalog_action_chain" not in non_js)
+    ast_nodes = max(0.0, float(ast_stats.get("total_nodes") or ast_stats.get("node_count") or 0.0))
+    ast_depth = max(0.0, float(ast_stats.get("max_depth") or 0.0))
+    ast_loops = max(0.0, float(ast_stats.get("loops") or 0.0))
+    ast_comp = max(0.0, float(ast_stats.get("computed_members") or 0.0))
+    ast_calls = max(0.0, float(ast_stats.get("call_count") or 0.0))
+    mal_ind_cnt = max(0.0, float(js_sem.get("malicious_indicator_count") or 0.0))
+    indicators = {
+        str(x).lower()
+        for x in (
+            *(js_sem.get("dangerous_indicators") or ()),
+            *(js_sem.get("indicators") or ()),
+            *(js_sem.get("resolved_calls") or ()),
+        )
+    }
+    js_flow_url = bool(js_sem.get("flow_suspicious_urls")) or any(
+        "launchurl" in item or "launch_url" in item for item in indicators
+    )
+
+    xfa_present = bool(xfa.get("present"))
+    xfa_incomplete = "supplemental_inspection_incomplete" in non_js
+    xfa_passive = (
+        xfa_present
+        and not xfa_incomplete
+        and int(xfa.get("javascript_count") or 0) == 0
+        and int(xfa.get("formcalc_count") or 0) == 0
+        and not bool(xfa.get("anomalies"))
+    )
+    xfa_active = xfa_present and not xfa_passive
+
+    uri_tier = str(uri_ml.get("tier") or "benign") if isinstance(uri_ml, dict) else "benign"
+    uri_max_p = float(uri_ml.get("max_prob") or 0.0) if isinstance(uri_ml, dict) else 0.0
+    t_high = float(uri_ml.get("t_high") or 0.991248) if isinstance(uri_ml, dict) else 0.991248
+    if isinstance(uri_ml, dict) and "or_eligible_max_prob" in uri_ml:
+        uri_or_elig_p = float(uri_ml.get("or_eligible_max_prob") or 0.0)
+    else:
+        uri_or_elig_p = uri_max_p if uri_tier == "or_gate" else 0.0
+    uri_or_elig_active = uri_or_elig_p if uri_or_elig_p >= t_high else 0.0
+
+    interactive_susp = False
+    lure_list = phishing.get("lure_phrases") or ()
+    has_lure_corroboration = len(lure_list) >= 2 and (
+        bool(phishing.get("suspicious_uris")) or uri_or_elig_active > 0.0 or uri_max_p >= 0.65
+    )
+    severe_uri_corr = bool(qr.get("suspicious_uris")) or bool(phishing.get("image_only_lure")) or has_lure_corroboration
+    if isinstance(uri_ml, dict) and uri_ml.get("top_url_vector") in {
+        "javascript_url",
+        "action_submitform",
+        "submit_form",
+    }:
+        severe_uri_corr = True
+
+    prose_cnt = 0
+    auth_cnt = 0
+    total_uris = len(extracted_uris)
+    uri_complete = structural_audit.get("uri_extraction_complete", True) is not False
+    top_url_vec = str(uri_ml.get("top_url_vector") or "") if isinstance(uri_ml, dict) else ""
+    if uri_or_elig_active > 0.0 and top_url_vec != "flate_text_stream" and (pages_count <= 2 or not uri_complete):
+        severe_uri_corr = True
+    severe_reason_codes = {
+        "credential_at_spoofing",
+        "backslash_authority_spoofing",
+        "executable_payload_link",
+        "phishing_lure_context",
+        "large_overlay_visual_lure",
+        "image_only_visual_lure",
+        "gotor_remote_unc_target",
+    }
+    interactive_severe_reason_codes = {
+        "brand_impersonation_host",
+        "credential_phishing_endpoint",
+        "punycode_homograph",
+    }
+    interactive_reason_codes = {
+        *interactive_severe_reason_codes,
+        "lexical_phishing_host",
+    }
+    for u_item in extracted_uris:
+        if not isinstance(u_item, dict):
+            continue
+        raw_u = str(u_item.get("uri") or u_item.get("raw_uri") or "")
+        src_u = str(u_item.get("source") or "")
+        if src_u == "flate_text_stream":
+            prose_cnt += 1
+        if _is_authoritative_institution_uri(raw_u):
+            auth_cnt += 1
+        if not bool(u_item.get("is_suspicious")):
+            continue
+        u_reasons = set(u_item.get("reasons") or ())
+        non_prose_severe = set(severe_reason_codes)
+        if src_u == "flate_text_stream":
+            non_prose_severe.discard("executable_payload_link")
+        else:
+            non_prose_severe.update(interactive_severe_reason_codes)
+        if u_reasons & non_prose_severe:
+            severe_uri_corr = True
+        if "dangerous_scheme" in u_reasons and not raw_u.lower().startswith("file:"):
+            severe_uri_corr = True
+        if src_u != "flate_text_stream":
+            if (u_reasons & interactive_reason_codes) or (u_reasons & severe_reason_codes):
+                interactive_susp = True
+            elif "dangerous_scheme" in u_reasons and pages_count <= 5:
+                interactive_susp = True
+            elif "raw_ip_host" in u_reasons and pages_count <= 5:
+                interactive_susp = True
+
+    has_launch_tok = ("/Launch" in non_js) or any(r.get("action_type") == "/Launch" for r in records)
+    passive_launch = bool(structural_audit.get("verified_passive_companion_launch"))
+    active_launch = has_launch_tok and not passive_launch
+
+    passive_gotor = (
+        structural_audit.get("verified_passive_rel_pdf_gotor") is True and "gotor_unc_ntlm_risk" not in non_js
+    )
+    active_gotor = ("gotor_unc_ntlm_risk" in non_js) or (("/GoToR" in non_js) and not passive_gotor)
+
+    has_ef_tok = (
+        ("/FileAttachment" in non_js)
+        or ("/EmbeddedFiles" in non_js)
+        or any(r.get("kind") == "filespec" for r in records)
+    )
+    passive_ef = structural_audit.get("verified_passive_embedded_files") is True and "/FileAttachment" not in non_js
+    active_attach_or_3d = bool(
+        (has_ef_tok and not passive_ef)
+        or non_js.intersection({"/3D", "/U3D", "/PRC", "/ImportData", "/GoToE", "/SubmitForm"})
+    )
+
+    poly_or_diff = bool(polyglot.get("has_polyglot_payload")) or bool(diff.get("has_differential_evasion"))
+    hex_or_codec = _has_hex_escaped_triggers(evasion_audit, password_locked=False, ingest_data=ingest_data) or bool(
+        codec_anomalies
+    )
+    crit_sig = any(isinstance(m, dict) and m.get("severity") == "critical" for m in sig_matches)
+
+    if (
+        crit_sig
+        or poly_or_diff
+        or hex_or_codec
+        or active_launch
+        or active_gotor
+        or active_attach_or_3d
+        or xfa_active
+        or interactive_susp
+        or severe_uri_corr
+        or bool(qr.get("suspicious_uris"))
+        or uri_or_elig_active > 0.0
+        or not uri_complete
+    ):
+        js_verified_benign = False
+        xfa_passive = False
+    elif js_has_scripts and not js_verified_benign:
+        xfa_passive = False
+
+    uri_corroborated = bool(
+        interactive_susp
+        or severe_uri_corr
+        or active_launch
+        or active_gotor
+        or active_attach_or_3d
+        or poly_or_diff
+        or hex_or_codec
+        or crit_sig
+        or xfa_active
+        or (js_has_scripts and not js_verified_benign)
+    )
+    if isinstance(uri_ml, dict) and uri_ml.get("model_loaded"):
+        uri_ml["gated_fusion_triggered"] = bool(uri_tier == "gated_fusion" and uri_corroborated)
+    uri_gated_p = uri_max_p if (uri_tier == "or_gate" or (uri_tier == "gated_fusion" and uri_corroborated)) else 0.0
+
+    cat_records = [r for r in records if r.get("evidence_id") in {"action:open_action", "action:aa"}]
+    benign_cat_roles = {"destination", "benign_navigation", "empty_aa"}
+    has_cat_tok = int(raw_tokens.get("OpenAction", 0)) + int(raw_tokens.get("AA", 0)) > 0
+    zero_other_threats = (
+        not js_has_scripts
+        and not xfa_active
+        and not active_launch
+        and not active_gotor
+        and not active_attach_or_3d
+        and not poly_or_diff
+        and not hex_or_codec
+        and not interactive_susp
+        and not severe_uri_corr
+        and not bool(qr.get("suspicious_uris"))
+        and uri_or_elig_active == 0.0
+        and uri_complete
+    )
+    benign_nav_verified = (
+        has_cat_tok
+        and len(cat_records) > 0
+        and all((not r.get("is_threat_trigger")) and (r.get("action_role") in benign_cat_roles) for r in cat_records)
+        and zero_other_threats
+    )
+    passive_container_verified = (passive_ef or passive_gotor or passive_launch) and zero_other_threats
+    sig_or_nav = 1.0 if crit_sig else (-1.0 if (benign_nav_verified or passive_container_verified) else 0.0)
+
+    sem[0, 0] = 1.0 if js_has_scripts else 0.0
+    sem[0, 1] = 1.0 if js_verified_benign else 0.0
+    sem[0, 2] = float(min(np.log1p(ast_nodes), 10.0)) if js_has_scripts else 0.0
+    sem[0, 3] = float(min(np.log1p(ast_depth), 6.0)) if js_has_scripts else 0.0
+    sem[0, 4] = float(min(np.log1p(ast_loops), 6.0)) if js_has_scripts else 0.0
+    sem[0, 5] = float(min(np.log1p(ast_comp), 6.0)) if js_has_scripts else 0.0
+    sem[0, 6] = float(np.clip(ast_calls / max(ast_nodes, 1.0), 0.0, 1.0)) if js_has_scripts else 0.0
+    sem[0, 7] = float(min(np.log1p(mal_ind_cnt), 5.0))
+    sem[0, 8] = 1.0 if js_flow_url else 0.0
+    sem[0, 9] = 1.0 if xfa_passive else 0.0
+    sem[0, 10] = 1.0 if xfa_active else 0.0
+    sem[0, 11] = float(np.clip(uri_gated_p, 0.0, 1.0))
+    sem[0, 12] = float(np.clip(uri_or_elig_active, 0.0, 1.0))
+    sem[0, 13] = 1.0 if interactive_susp else 0.0
+    sem[0, 14] = 1.0 if severe_uri_corr else 0.0
+    sem[0, 15] = 1.0 if bool(qr.get("suspicious_uris")) else 0.0
+    sem[0, 16] = 1.0 if active_launch else 0.0
+    sem[0, 17] = 1.0 if active_gotor else 0.0
+    sem[0, 18] = 1.0 if active_attach_or_3d else 0.0
+    sem[0, 19] = 1.0 if poly_or_diff else 0.0
+    sem[0, 20] = 1.0 if hex_or_codec else 0.0
+    sem[0, 21] = sig_or_nav
+
+    consistency = float(compute_benign_structural_consistency(ingest_data).get("consistency_score") or 0.0)
+    js_obs = uri_complete and not bool(
+        (non_js | unver_js_reasons).intersection(
+            {"javascript_body_unavailable", "action_inspection_limit", "supplemental_inspection_incomplete"}
+        )
+    )
+    sem[0, 22] = float(min(np.log1p(float(pages_count)), 6.0))
+    sem[0, 23] = float(min(np.log1p(float(total_uris)), 6.0))
+    sem[0, 24] = float(auth_cnt / total_uris) if total_uris > 0 else 0.0
+    sem[0, 25] = float(prose_cnt / total_uris) if total_uris > 0 else 0.0
+    sem[0, 26] = float(np.clip(consistency, 0.0, 1.0))
+    sem[0, 27] = 1.0 if js_obs else 0.0
+    return np.ascontiguousarray(sem, dtype=np.float32), np.ones((1, 1), dtype=np.float32)

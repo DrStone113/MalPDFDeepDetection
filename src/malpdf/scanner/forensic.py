@@ -423,9 +423,19 @@ def _accounted_benign_hex_triggers(ingest_data: dict[str, Any] | None) -> set[st
     )
     inspected_aa = max(int("action:aa" in benign_catalog_ids), int(audit.get("inspected_benign_aa_tokens", 0)))
     inspected_acro = int(audit.get("inspected_acroform_tokens", 0))
+    xfa_info = ingest_data.get("xfa_analysis") or {}
+    active_xfa = bool(
+        xfa_info.get("present")
+        and (
+            int(xfa_info.get("javascript_count") or 0) > 0
+            or int(xfa_info.get("formcalc_count") or 0) > 0
+            or bool(xfa_info.get("anomalies"))
+            or "supplemental_inspection_incomplete" in non_js
+        )
+    )
     no_xfa_present = (
-        not (ingest_data.get("xfa_analysis") or {}).get("present")
-        and not effective_tok("XFA")
+        not active_xfa
+        and (xfa_info.get("present") is True or not effective_tok("XFA"))
         and not any(record.get("evidence_id") == "script:acroform_xfa" for record in records)
     )
 
@@ -486,7 +496,12 @@ def invalidate_incomplete_javascript_verification(ingest_data: dict[str, Any]) -
     )
     if _has_hex_escape_inspection_gap(evasion_audit, ingest_data=ingest_data):
         gaps.add("hex_escaped_pdf_names")
-    if xfa.get("present") or xfa.get("anomalies"):
+    if (
+        xfa.get("anomalies")
+        or int(xfa.get("javascript_count") or 0) > 0
+        or int(xfa.get("formcalc_count") or 0) > 0
+        or (xfa.get("present") and "supplemental_inspection_incomplete" in non_js)
+    ):
         gaps.add("xfa_javascript_unverified")
     if not ingest_data.get("extracted_scripts") and any(
         raw_tokens.get(token, 0) > stream_interior.get(token, 0) for token in ("JS", "JavaScript")
@@ -1196,10 +1211,10 @@ def _catalog_action_tokens_accounted_for(raw_tokens: dict[str, int], reconciled_
 
 
 def binary_score_source(ingest_data: dict[str, Any], raw_prob: float, final_prob: float) -> str:
-    if raw_prob == final_prob:
-        return "neural_calibrated"
     if enforcement := ingest_data.get("semantic_verdict_enforcement"):
         return enforcement["score_source"]
+    if raw_prob == final_prob:
+        return "neural_calibrated"
     for source in (
         "anti_padding_subgraph_reconciliation",
         "ast_semantic_calibration",
@@ -1466,6 +1481,81 @@ def _static_verdict_reasons(ingest_data: dict[str, Any]) -> set[str]:
     return reasons
 
 
+def summarize_observed_static_indicators(ingest_data: dict[str, Any]) -> list[str]:
+    password_locked = bool((ingest_data.get("encryption_analysis") or {}).get("password_locked"))
+    if password_locked:
+        return ["password_locked_structure_uninspected"]
+    non_js = set(ingest_data.get("non_js_triggers") or ())
+    structural_audit = ingest_data.get("structural_audit") or {}
+    passive_gotor = (
+        structural_audit.get("verified_passive_rel_pdf_gotor") is True and "gotor_unc_ntlm_risk" not in non_js
+    )
+    passive_launch = bool(structural_audit.get("verified_passive_companion_launch"))
+    passive_ef = structural_audit.get("verified_passive_embedded_files") is True and "/FileAttachment" not in non_js
+
+    reasons = non_js.intersection(
+        {
+            "/Launch",
+            "/GoToR",
+            "/FileAttachment",
+            "/3D",
+            "/U3D",
+            "/PRC",
+            "gotor_unc_ntlm_risk",
+            "xfa_formcalc_network_call",
+        }
+    )
+    records = ingest_data.get("raw_records") or []
+    if any(r.get("action_type") == "/Launch" for r in records):
+        reasons.add("/Launch")
+    if passive_gotor:
+        reasons.discard("/GoToR")
+    if passive_launch:
+        reasons.discard("/Launch")
+    if passive_ef:
+        reasons.discard("/FileAttachment")
+    if (ingest_data.get("polyglot_analysis") or {}).get("has_polyglot_payload"):
+        reasons.add("polyglot_payload")
+    if (ingest_data.get("differential_analysis") or {}).get("has_differential_evasion"):
+        reasons.add("parser_differential")
+    if (ingest_data.get("phishing_analysis") or {}).get("has_phishing_threat"):
+        reasons.add("phishing_uri")
+    if (ingest_data.get("qr_analysis") or {}).get("suspicious_uris"):
+        reasons.add("qr_phishing_uri")
+    if ingest_data.get("codec_anomalies"):
+        reasons.add("codec_anomaly")
+    evasion_audit = ingest_data.get("evasion_unpack_audit") or {}
+    if _has_hex_escaped_triggers(evasion_audit, password_locked=False, ingest_data=ingest_data):
+        reasons.add("hex_escaped_trigger_evasion")
+    js_sem = ingest_data.get("js_semantics") or {}
+    if js_sem.get("malicious_indicator_count"):
+        reasons.add("javascript_malicious_indicators")
+    if js_sem.get("flow_suspicious_urls"):
+        reasons.add("javascript_flow_suspicious_uri")
+    for match in ingest_data.get("signature_matches") or ():
+        if isinstance(match, dict) and match.get("severity") == "critical" and match.get("id"):
+            reasons.add(str(match["id"]))
+    if (ingest_data.get("threat_intel") or {}).get("hit"):
+        reasons.add("offline_threat_intel")
+    return sorted(reasons)
+
+
+def mark_verified_benign_js_nodes(ingest_data: dict[str, Any]) -> None:
+    js_sem = ingest_data.get("js_semantics") or {}
+    non_js = set(ingest_data.get("non_js_triggers") or ())
+    if not js_sem.get("is_verified_benign_js") or "catalog_action_chain" in non_js:
+        return
+    records = ingest_data.get("raw_records") or []
+    script_parents = {script.get("parent_id") for script in (ingest_data.get("extracted_scripts") or ())}
+    for rec in records:
+        if (
+            rec.get("kind") == "script"
+            or rec.get("action_type") == "/JavaScript"
+            or (rec.get("evidence_id") in script_parents and not _is_benign_catalog_action(rec))
+        ):
+            rec.update(is_threat_trigger=False, action_role="verified_benign_js")
+
+
 _PAGE_EVIDENCE_ID = re.compile(r"(?:page:|stream:page_|annotation:|action:annot_)(\d+)(?:_\d+)?")
 
 
@@ -1525,7 +1615,11 @@ def reconcile_taxonomy_observations(
         urls = phishing.get("suspicious_uris", [])
         reasons = sorted({reason for url in urls for reason in url["reasons"]})
         observations["suspicious_uri_redirect"] = f"Ghi nhận {len(urls)} URL đáng ngờ ({', '.join(reasons)})."
-    if "/GoToR" in triggers:
+    audit_obs = ingest_data.get("structural_audit") or {}
+    passive_gotor_obs = (
+        audit_obs.get("verified_passive_rel_pdf_gotor") is True and "gotor_unc_ntlm_risk" not in triggers
+    )
+    if "/GoToR" in triggers and not passive_gotor_obs:
         redirect = "Ghi nhận hành động mở tài liệu từ xa (/GoToR)."
         observations["suspicious_uri_redirect"] = " ".join(
             filter(None, (observations.get("suspicious_uri_redirect"), redirect))
@@ -1553,9 +1647,19 @@ def reconcile_taxonomy_observations(
     scripts = ingest_data.get("extracted_scripts") or []
     catalog_actions = [record for record in records if record.get("evidence_id") in _CATALOG_ACTION_TOKENS]
     benign_catalog_ids = {record["evidence_id"] for record in catalog_actions if _is_benign_catalog_action(record)}
+    xfa_obs = ingest_data.get("xfa_analysis") or {}
+    active_xfa_obs = bool(
+        xfa_obs.get("present")
+        and (
+            int(xfa_obs.get("javascript_count") or 0) > 0
+            or int(xfa_obs.get("formcalc_count") or 0) > 0
+            or bool(xfa_obs.get("anomalies"))
+            or "supplemental_inspection_incomplete" in triggers
+        )
+    )
     no_xfa_present = (
-        not ingest_data.get("xfa_analysis", {}).get("present")
-        and not effective_tok("XFA")
+        not active_xfa_obs
+        and (xfa_obs.get("present") is True or not effective_tok("XFA"))
         and not any(record.get("evidence_id") == "script:acroform_xfa" for record in records)
     )
     if not hex_gap and evasion_audit.get("objstm_unpack_complete", True):
@@ -1630,13 +1734,19 @@ def reconcile_taxonomy_observations(
 
     zero_js_covered = _has_complete_zero_js_coverage(ingest_data)
     no_xfa = (
-        not ingest_data.get("xfa_analysis", {}).get("present")
+        not active_xfa_obs
         and not ingest_data.get("xfa_analysis", {}).get("anomalies")
-        and not effective_tok("XFA")
+        and (xfa_obs.get("present") is True or not effective_tok("XFA"))
         and not any(record.get("evidence_id") == "script:acroform_xfa" for record in records)
     )
-    no_dropper = effective_tok("Launch") == effective_tok("EmbeddedFile") == 0 and not any(
-        record.get("kind") == "filespec" or record.get("action_type") == "/Launch" for record in records
+    no_dropper = (
+        (effective_tok("Launch") == 0 or bool(audit.get("verified_passive_companion_launch")))
+        and (effective_tok("EmbeddedFile") == 0 or bool(audit.get("verified_passive_embedded_files")))
+        and not any(
+            (record.get("kind") == "filespec" and not audit.get("verified_passive_embedded_files"))
+            or (record.get("action_type") == "/Launch" and record.get("action_role") != "passive_companion_launch")
+            for record in records
+        )
     )
     verified_form_only = verified_benign_js and no_xfa and no_dropper and not effective_recovered
     disproven = {
@@ -1661,7 +1771,11 @@ def reconcile_taxonomy_observations(
         "suspicious_uri_redirect": not phishing.get("suspicious_uris")
         and not uri_ml_triggered
         and not hex_gap
-        and not any(record.get("action_type") in {"/SubmitForm", "/GoToR"} for record in records)
+        and not any(
+            record.get("action_type") == "/SubmitForm"
+            or (record.get("action_type") == "/GoToR" and record.get("action_role") != "passive_rel_gotor")
+            for record in records
+        )
         and max(len(ingest_data.get("extracted_uris", ())), int(ingest_data.get("inspected_uri_tokens", 0)))
         >= effective_tok("URI"),
         "structural_parser_evasion": (
@@ -1726,10 +1840,18 @@ def _has_complete_zero_js_coverage(ingest_data: dict[str, Any]) -> bool:
         and effective_tok("JavaScript") == 0
         and not any(record.get("kind") == "script" for record in records)
     )
+    active_xfa_cov = bool(
+        xfa_analysis.get("present")
+        and (
+            int(xfa_analysis.get("javascript_count") or 0) > 0
+            or int(xfa_analysis.get("formcalc_count") or 0) > 0
+            or bool(xfa_analysis.get("anomalies"))
+        )
+    )
     no_xfa = (
-        not xfa_analysis.get("present")
+        not active_xfa_cov
         and not xfa_analysis.get("anomalies")
-        and effective_tok("XFA") == 0
+        and (xfa_analysis.get("present") is True or effective_tok("XFA") == 0)
         and not any(record.get("evidence_id") == "script:acroform_xfa" for record in records)
     )
     return bool(no_js and no_xfa)
@@ -2250,6 +2372,7 @@ class ForensicAttributionEngine:
                     "ast_semantic_calibration",
                     "navigation_semantic_calibration",
                     "semantic_verdict_enforcement",
+                    "static_evidence_summary",
                     "anti_padding_subgraph_reconciliation",
                     "graph_byte_source",
                 )

@@ -132,8 +132,10 @@ def test_navigation_calibrates_and_disarms(engines, pages, action, evidence_id, 
     for result in _scan_both(engines, raw, "BENIGN"):
         assert result.pages_count == pages
         assert result.is_ood is False and result.confidence == "HIGH"
-        calibration = result.forensic_dossier["navigation_semantic_calibration"]
-        assert calibration["applied"] and calibration["reconciled_nodes"] == [evidence_id]
+        assert result.score_source == "neural_calibrated"
+        assert result.raw_model_probability == result.malware_probability
+        assert "navigation_semantic_calibration" not in result.forensic_dossier
+        assert result.forensic_dossier["conformal_analysis"]["conformal_state"] == "CERTIFIED_BENIGN"
         node = next(node for node in result.graph_nodes if node["id"] == evidence_id)
         assert node["action_role"] == role and not node["is_threat_trigger"]
         _assert_clean_taxonomy(result)
@@ -186,7 +188,10 @@ def test_verified_form_script_and_catalog_navigation_calibrate_together(engines)
     raw = _navigation_fixture(1, "acroform")
     for result in _scan_both(engines, raw, "BENIGN"):
         assert result.is_ood is False and result.confidence == "HIGH"
-        assert result.forensic_dossier["ast_semantic_calibration"]["applied"]
+        assert result.score_source == "neural_calibrated"
+        assert result.raw_model_probability == result.malware_probability
+        assert "ast_semantic_calibration" not in result.forensic_dossier
+        assert result.forensic_dossier["conformal_analysis"]["conformal_state"] == "CERTIFIED_BENIGN"
         node = next(node for node in result.graph_nodes if node["id"] == "action:open_action")
         assert node["action_role"] == "destination" and not node["is_threat_trigger"]
         _assert_clean_taxonomy(result)
@@ -236,6 +241,8 @@ def test_active_or_ambiguous_catalog_navigation_fails_closed(engines, control):
             )
         elif control == "uri":
             _link(pdf, PHISHING_URI)
+        elif control == "escaped":
+            pdf.Root.OpenAction = pikepdf.Dictionary(S=pikepdf.Name.Launch, F="fixture-nonexistent.invalid")
 
     raw = _fixture(edit)
     if control == "polyglot":

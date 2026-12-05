@@ -552,6 +552,7 @@ class URILexicalHeadScorer:
                 "model_version": self.model_version,
                 "schema_version": self.schema_version,
                 "max_prob": 0.0,
+                "or_eligible_max_prob": 0.0,
                 "t_low": self.t_low,
                 "t_high": self.t_high,
                 "tier": "benign",
@@ -566,6 +567,12 @@ class URILexicalHeadScorer:
                 "top_url": None,
             }
 
+        or_eligible_probs = [
+            float(probs[i])
+            for i, (cand_url, vec_name) in enumerate(candidates)
+            if not self._routes_to_gated_tier(cand_url, url_sources.get(cand_keys[i], {vec_name}))
+        ]
+        or_eligible_max_prob = max(or_eligible_probs) if or_eligible_probs else 0.0
         or_gate_indices = [
             i
             for i, (cand_url, vec_name) in enumerate(candidates)
@@ -591,6 +598,7 @@ class URILexicalHeadScorer:
             "model_version": self.model_version,
             "schema_version": self.schema_version,
             "max_prob": round(max_prob, 6),
+            "or_eligible_max_prob": round(or_eligible_max_prob, 6),
             "t_low": self.t_low,
             "t_high": self.t_high,
             "tier": tier,

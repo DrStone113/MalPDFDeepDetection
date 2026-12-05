@@ -2,20 +2,20 @@
   "onnx_opset": 17,
   "binary_model": {
     "filename": "pdf_transgraph_v4.onnx",
-    "model_version": "PDF-TransGraph v4.1",
+    "model_version": "PDF-TransGraph v4.2",
     "regime": "regime_b",
-    "source_run": "run_20261201T142056641450Z_6ec88c0624b8",
-    "conformal_run": "run_20261125T231916758600Z_ff03f69b39e7",
+    "source_run": "run_20261205T093636091608Z_1d46e41bef90",
+    "conformal_run": "run_20261205T094131008461Z_1d46e41bef90",
     "temperature": 1.1255079908072954,
     "decision_threshold": 0.14614865354083442,
     "tabular_in_features": 29,
     "action_ir_in_features": 24,
     "node_in_dim": 23,
-    "sha256": "88238394f9539f41841cf04700702638c9651c1560c948616f79f353b9fb5b2e",
-    "contract_sha256": "b6b08285fdee45aebc94116401249646c7af6032124ce8b0ec31bbb19616468c",
-    "conformal_sha256": "fc4cbced4d2f5fd9ece935166ca295bc8e83ddc0ce8da051274359285c1c9a32",
-    "size_bytes": 3033436,
-    "parameter_count": 783990,
+    "sha256": "a36c3c08aa40715a2cc14e86dfdc802c782d5985984ba49760dddd577a9f6aac",
+    "contract_sha256": "3c4ee6e9e835c1c9a47555667e3bcfd43035add39eede2b0f33a2de6bb176b21",
+    "conformal_sha256": "b5cc81e7d3c5e5a812bee21521d01ec5211d59715413419874b0071ec9fddd38",
+    "size_bytes": 3771676,
+    "parameter_count": 959992,
     "max_logit_abs_diff_vs_pytorch": 2.86102294921875e-06,
     "reviewed_controls_max_logit_abs_diff": 1.430511474609375e-06,
     "phase_2_max_logit_abs_diff": 2.86102294921875e-06
@@ -46,8 +46,8 @@
     "max_logit_abs_diff_vs_pytorch": 1.91e-06
   },
   "neural_forward_benchmark_cpu": {
-    "pytorch_median_ms": 6.122,
-    "onnxruntime_median_ms": 2.039,
-    "speedup_factor": 3.0
+    "pytorch_median_ms": 5.502,
+    "onnxruntime_median_ms": 1.662,
+    "speedup_factor": 3.31
   }
 }

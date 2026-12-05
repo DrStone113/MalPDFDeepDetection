@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import re
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 import zlib
 
@@ -323,7 +323,31 @@ _PASSIVE_COMPANION_SUFFIXES = frozenset(
         ".eps",
     }
 )
-_REL_PDF_TARGET_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.pdf\Z", re.IGNORECASE)
+_REL_PDF_TARGET_RE = re.compile(r"^[A-Za-z0-9_. +()-]+(?:/[A-Za-z0-9_. +()-]+)*\.pdf\Z", re.IGNORECASE)
+_PASSIVE_LAUNCH_DOC_SUFFIXES = frozenset(
+    {
+        ".pdf",
+        ".txt",
+        ".csv",
+        ".tsv",
+        ".xml",
+        ".json",
+        ".md",
+        ".rst",
+        ".tex",
+        ".bib",
+        ".doc",
+        ".docx",
+        ".xls",
+        ".xlsx",
+        ".ppt",
+        ".pptx",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".eps",
+    }
+)
 
 
 def normalize_pdf_hex_names(raw_bytes: bytes) -> tuple[bytes, int]:
@@ -1867,6 +1891,32 @@ def _merge_or_append_uri_evidence(
                 existing["reasons"] = list(dict.fromkeys([*existing.get("reasons", ()), *candidate.get("reasons", ())]))
             return existing, False
     if len(uris) >= cap:
+        cand_susp = bool(candidate.get("is_suspicious"))
+        cand_allow = is_allowlisted_uri(target_uri)
+        cand_prio = uri_source_priority(str(candidate.get("source") or "pdf_action"))
+        replace_idx: int | None = None
+        best_evict_rank: tuple[int, int] | None = None
+        for idx, existing in enumerate(uris):
+            if existing.get("is_suspicious"):
+                continue
+            ex_uri = str(existing.get("uri") or "")
+            ex_allow = is_allowlisted_uri(ex_uri)
+            ex_prio = uri_source_priority(str(existing.get("source") or "pdf_action"))
+            can_evict = (
+                cand_susp
+                or (not cand_allow and ex_allow and cand_prio >= ex_prio)
+                or (cand_prio > ex_prio and (not cand_allow or ex_allow))
+            )
+            if can_evict:
+                evict_rank = (0 if ex_allow else 1, ex_prio)
+                if best_evict_rank is None or evict_rank < best_evict_rank:
+                    best_evict_rank = evict_rank
+                    replace_idx = idx
+        if replace_idx is not None:
+            if "sources" not in candidate:
+                candidate["sources"] = [str(candidate.get("source") or "pdf_action")]
+            uris[replace_idx] = candidate
+            return candidate, True
         return None, True
     if "sources" not in candidate:
         candidate["sources"] = [str(candidate.get("source") or "pdf_action")]
@@ -3249,17 +3299,39 @@ def _verify_passive_embedded_files(
     return (len(verified_stream_objgens) + verified_direct_streams) >= 1
 
 
+def _has_active_or_anomalous_xfa(xfa_analysis: dict[str, Any]) -> bool:
+    if not xfa_analysis.get("present"):
+        return False
+    return bool(
+        int(xfa_analysis.get("javascript_count") or 0) > 0
+        or int(xfa_analysis.get("formcalc_count") or 0) > 0
+        or bool(xfa_analysis.get("anomalies"))
+    )
+
+
 def _is_valid_rel_pdf_target_str(raw_target: str) -> bool:
-    if not raw_target or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_target):
+    if not raw_target or "?" in raw_target or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_target):
         return False
-    if "%" in raw_target and unquote(raw_target) != raw_target:
+    if "#" in raw_target:
+        base_target, frag = raw_target.split("#", 1)
+        if not frag or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", frag):
+            return False
+    else:
+        base_target = raw_target
+    if not base_target:
         return False
-    if "\\" in raw_target or ":" in raw_target or raw_target.startswith("/"):
+    if "%" in base_target:
         return False
-    segs = raw_target.split("/")
-    if any((not s or s in {".", ".."}) for s in segs):
+    if "\\" in base_target or ":" in base_target or base_target.startswith("/"):
         return False
-    return bool(_REL_PDF_TARGET_RE.fullmatch(raw_target))
+    raw_segs = base_target.split("/")
+    if any((not s or s == "..") for s in raw_segs):
+        return False
+    segs = [s for s in raw_segs if s != "."]
+    if not segs:
+        return False
+    normalized = "/".join(segs)
+    return bool(_REL_PDF_TARGET_RE.fullmatch(normalized))
 
 
 def _is_valid_passive_rel_pdf_gotor_dict(action_dict: pikepdf.Dictionary) -> bool:
@@ -3366,11 +3438,20 @@ def _verify_passive_rel_pdf_gotor(pdf: pikepdf.Pdf, pages_count: int, non_js: se
             continue
 
         cur_is_page = cur.is_indirect and cur.objgen in page_objgens
+        cur_is_outline_item = (
+            isinstance(cur, pikepdf.Dictionary)
+            and not isinstance(cur, pikepdf.Stream)
+            and "/Title" in cur
+            and "/Parent" in cur
+            and "/AA" not in cur
+        )
         for key, child in cur.items():
             if not isinstance(child, _PDF_CONTAINERS):
                 continue
             if isinstance(child, (pikepdf.Dictionary, pikepdf.Stream)) and str(child.get("/S") or "") == "/GoToR":
-                if not (is_page_link_annot and key == "/A") or isinstance(child, pikepdf.Stream):
+                if not ((is_page_link_annot or cur_is_outline_item) and key == "/A") or isinstance(
+                    child, pikepdf.Stream
+                ):
                     return False
                 if not _is_valid_passive_rel_pdf_gotor_dict(child):
                     return False
@@ -3438,6 +3519,195 @@ def _verify_passive_rel_pdf_gotor(pdf: pikepdf.Pdf, pages_count: int, non_js: se
                         orphan_stack.append(c)
 
     return gotor_edges >= 1
+
+
+def _is_valid_passive_companion_launch_dict(action_dict: pikepdf.Dictionary) -> bool:
+    if not set(action_dict.keys()) <= {"/Type", "/S", "/F", "/UF", "/NewWindow"}:
+        return False
+    if "/Type" in action_dict and str(action_dict.get("/Type")) != "/Action":
+        return False
+    if "/NewWindow" in action_dict and type(action_dict.get("/NewWindow")) is not bool:
+        return False
+    target_values: list[Any] = []
+    f_obj = action_dict.get("/F")
+    if isinstance(f_obj, pikepdf.Dictionary):
+        if any(k in f_obj for k in ("/EF", "/RF", "/CollectionItem", "/V", "/P", "/O")):
+            return False
+        if not set(f_obj.keys()) <= {"/Type", "/FS", "/F", "/UF", "/DOS", "/Mac", "/Unix", "/ID", "/Volatile", "/Desc"}:
+            return False
+        if "/FS" in f_obj and str(f_obj.get("/FS")) == "/URL":
+            return False
+        for k in ("/F", "/UF", "/DOS", "/Mac", "/Unix"):
+            if k in f_obj:
+                target_values.append(f_obj.get(k))
+    elif f_obj is not None:
+        target_values.append(f_obj)
+    if "/UF" in action_dict:
+        target_values.append(action_dict.get("/UF"))
+    if not target_values:
+        return False
+    for val in target_values:
+        if isinstance(val, bytes):
+            try:
+                text = val.decode("utf-8", errors="strict")
+            except UnicodeDecodeError:
+                return False
+        elif isinstance(val, pikepdf.String):
+            text = str(val)
+        else:
+            return False
+        base = text.strip()
+        if (
+            not base
+            or "#" in base
+            or "?" in base
+            or "%" in base
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in base)
+            or "\\" in base
+            or ":" in base
+            or base.startswith("/")
+        ):
+            return False
+        raw_segs = base.split("/")
+        if any((not s or s == ".." or s.startswith(".")) for s in raw_segs if s != "."):
+            return False
+        segs = [s for s in raw_segs if s != "."]
+        if not segs:
+            return False
+        leaf = segs[-1]
+        dot = leaf.rfind(".")
+        if dot <= 0:
+            return False
+        ext = leaf[dot:].lower()
+        if ext not in _PASSIVE_LAUNCH_DOC_SUFFIXES or _URI_PAYLOAD.search(base):
+            return False
+    return True
+
+
+def _verify_passive_companion_launch(
+    pdf: pikepdf.Pdf,
+    pages_count: int,
+    non_js: set[str],
+    *,
+    has_scripts: bool = False,
+) -> bool:
+    if (
+        "/Launch" not in non_js
+        or pages_count < 10
+        or has_scripts
+        or pdf.is_encrypted
+        or len(pdf.objects) > _CODEC_OBJECT_LIMIT
+        or bool(
+            non_js.intersection(
+                {
+                    "action_inspection_limit",
+                    "codec_inspection_limit",
+                    "supplemental_inspection_incomplete",
+                    "javascript_body_unavailable",
+                    "catalog_action_chain",
+                }
+            )
+        )
+    ):
+        return False
+    page_objgens = {page.obj.objgen for page in pdf.pages if page.obj.is_indirect}
+    seen_containers: set[tuple[int, int]] = set()
+    valid_indirect_launch: set[tuple[int, int]] = set()
+    launch_edges = 0
+    steps = 0
+    stack: list[tuple[Any, bool]] = [(pdf.Root, False)]
+    while stack:
+        steps += 1
+        if steps > _ACTION_CONTAINER_LIMIT:
+            return False
+        cur, is_page_link_annot = stack.pop()
+        if not isinstance(cur, _PDF_CONTAINERS):
+            continue
+        if cur.is_indirect:
+            if cur.objgen in seen_containers:
+                continue
+            seen_containers.add(cur.objgen)
+        if _container_size(cur) > _ACTION_CONTAINER_LIMIT:
+            return False
+        if isinstance(cur, pikepdf.Array):
+            for item in cur:
+                if not isinstance(item, _PDF_CONTAINERS):
+                    continue
+                if isinstance(item, (pikepdf.Dictionary, pikepdf.Stream)) and str(item.get("/S") or "") == "/Launch":
+                    return False
+                stack.append((item, False))
+            continue
+        cur_is_page = cur.is_indirect and cur.objgen in page_objgens
+        for key, child in cur.items():
+            if not isinstance(child, _PDF_CONTAINERS):
+                continue
+            if isinstance(child, (pikepdf.Dictionary, pikepdf.Stream)) and str(child.get("/S") or "") == "/Launch":
+                if not (is_page_link_annot and key == "/A") or isinstance(child, pikepdf.Stream):
+                    return False
+                if not _is_valid_passive_companion_launch_dict(child):
+                    return False
+                launch_edges += 1
+                if child.is_indirect:
+                    valid_indirect_launch.add(child.objgen)
+            if key in {"/Parent", "/P"}:
+                if not child.is_indirect or child.objgen not in seen_containers:
+                    stack.append((child, False))
+                continue
+            if cur_is_page and key == "/Annots" and isinstance(child, pikepdf.Array):
+                if child.is_indirect:
+                    if child.objgen in seen_containers:
+                        continue
+                    seen_containers.add(child.objgen)
+                if _container_size(child) > _ACTION_CONTAINER_LIMIT:
+                    return False
+                for annot in child:
+                    if not isinstance(annot, _PDF_CONTAINERS):
+                        continue
+                    if (
+                        isinstance(annot, (pikepdf.Dictionary, pikepdf.Stream))
+                        and str(annot.get("/S") or "") == "/Launch"
+                    ):
+                        return False
+                    ok_link = (
+                        isinstance(annot, pikepdf.Dictionary)
+                        and not isinstance(annot, pikepdf.Stream)
+                        and ("/Type" not in annot or str(annot.get("/Type")) == "/Annot")
+                        and str(annot.get("/Subtype") or "") == "/Link"
+                        and "/AA" not in annot
+                    )
+                    stack.append((annot, ok_link))
+            else:
+                stack.append((child, False))
+    for obj in pdf.objects:
+        if not isinstance(obj, _PDF_CONTAINERS):
+            continue
+        if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)) and str(obj.get("/S") or "") == "/Launch":
+            if isinstance(obj, pikepdf.Stream) or obj.objgen not in valid_indirect_launch:
+                return False
+        if obj.objgen not in seen_containers:
+            orphan_stack = [obj]
+            while orphan_stack:
+                steps += 1
+                if steps > _ACTION_CONTAINER_LIMIT:
+                    return False
+                item = orphan_stack.pop()
+                if not isinstance(item, _PDF_CONTAINERS):
+                    continue
+                if item.is_indirect:
+                    if item.objgen in seen_containers:
+                        continue
+                    seen_containers.add(item.objgen)
+                if isinstance(item, (pikepdf.Dictionary, pikepdf.Stream)) and str(item.get("/S") or "") == "/Launch":
+                    return False
+                children = item if isinstance(item, pikepdf.Array) else item.values()
+                for c in children:
+                    if not isinstance(c, _PDF_CONTAINERS):
+                        continue
+                    if isinstance(c, (pikepdf.Dictionary, pikepdf.Stream)) and str(c.get("/S") or "") == "/Launch":
+                        return False
+                    if not c.is_indirect or c.objgen not in seen_containers:
+                        orphan_stack.append(c)
+    return launch_edges >= 1
 
 
 def _inspect_additional_evidence(
@@ -3808,7 +4078,11 @@ def _inspect_additional_evidence(
                         for p_idx, page in enumerate(pdf.pages)
                     )
                 )
-                if not scripts and not xfa_analysis["present"] and "javascript_body_unavailable" not in non_js:
+                if (
+                    not scripts
+                    and not _has_active_or_anomalous_xfa(xfa_analysis)
+                    and "javascript_body_unavailable" not in non_js
+                ):
                     audit["inspected_acroform_tokens"] = sum(
                         _is_inactive_acroform(root.get(key)) for key in ("/AcroForm", "/Acroform")
                     )
@@ -3821,10 +4095,21 @@ def _inspect_additional_evidence(
                     pdf,
                     non_js,
                     doc_budget,
-                    has_scripts=bool(scripts) or xfa_analysis["present"] or "javascript_body_unavailable" in non_js,
+                    has_scripts=bool(scripts)
+                    or _has_active_or_anomalous_xfa(xfa_analysis)
+                    or "javascript_body_unavailable" in non_js,
                 )
             if "/GoToR" in non_js:
                 audit["verified_passive_rel_pdf_gotor"] = _verify_passive_rel_pdf_gotor(pdf, len(pdf.pages), non_js)
+            if "/Launch" in non_js:
+                audit["verified_passive_companion_launch"] = _verify_passive_companion_launch(
+                    pdf,
+                    len(pdf.pages),
+                    non_js,
+                    has_scripts=bool(scripts)
+                    or _has_active_or_anomalous_xfa(xfa_analysis)
+                    or "javascript_body_unavailable" in non_js,
+                )
             audit["uri_extraction_complete"] = bool(
                 len(pdf.pages) <= 2048
                 and annotations_left > 0
@@ -4479,6 +4764,7 @@ class InstantPDFIngestion:
             "inspected_benign_aa_tokens": 0,
             "verified_passive_embedded_files": False,
             "verified_passive_rel_pdf_gotor": False,
+            "verified_passive_companion_launch": False,
             "uri_extraction_complete": False,
         }
         polyglot_analysis = inspect_polyglot_and_revisions(data, header_pos, last_eof)
@@ -4574,6 +4860,38 @@ class InstantPDFIngestion:
             qr_analysis,
             prose_coverage_complete=prose_coverage_ok,
         )
+        if (
+            not password_locked
+            and xfa_analysis.get("present")
+            and "supplemental_inspection_incomplete" not in non_js_triggers
+            and not _has_active_or_anomalous_xfa(xfa_analysis)
+        ):
+            for rec in records:
+                if rec.get("evidence_id") == "script:acroform_xfa":
+                    rec["evidence_id"] = "pdf_object:acroform_xfa"
+                    rec["kind"] = "pdf_object"
+                    rec["is_threat_trigger"] = False
+                    rec["action_role"] = "passive_xfa_template"
+            for edge in raw_edges:
+                if edge.get("source") == "script:acroform_xfa":
+                    edge["source"] = "pdf_object:acroform_xfa"
+                if edge.get("target") == "script:acroform_xfa":
+                    edge["target"] = "pdf_object:acroform_xfa"
+                    src_kind = str(edge.get("relation", ("catalog", "script"))[0])
+                    edge["relation"] = (src_kind, "pdf_object")
+        if (
+            structural_audit.get("verified_passive_rel_pdf_gotor") is True
+            and "gotor_unc_ntlm_risk" not in non_js_triggers
+        ):
+            for rec in records:
+                if rec.get("action_type") == "/GoToR":
+                    rec["is_threat_trigger"] = False
+                    rec["action_role"] = "passive_rel_gotor"
+        if structural_audit.get("verified_passive_companion_launch") is True:
+            for rec in records:
+                if rec.get("action_type") == "/Launch":
+                    rec["is_threat_trigger"] = False
+                    rec["action_role"] = "passive_companion_launch"
         graph_data = self._build_hetero_graph(records, raw_edges)
         tab_features, raw_feature_vec = self._build_tabular_features(
             data=data,
@@ -5170,11 +5488,25 @@ class InstantPDFIngestion:
         extracted_scripts: list[dict[str, Any]],
         register_node: Any,
         depth: int = 0,
+        seen: set[tuple[str, int]] | None = None,
     ) -> None:
-        if depth > 8:
+        if depth > 8 or len(extracted_scripts) >= 64:
+            return
+        if seen is None:
+            seen = set()
+        if len(seen) >= 128:
             return
         if isinstance(action_obj, IndirectObject):
+            visit_key = ("ind", int(action_obj.idnum))
+            if visit_key in seen:
+                return
+            seen.add(visit_key)
             action_obj = action_obj.get_object()
+        else:
+            visit_key = ("mem", id(action_obj))
+            if visit_key in seen:
+                return
+            seen.add(visit_key)
         if not isinstance(action_obj, DictionaryObject):
             return
         raw_js = _safe_raw_get(action_obj, "/JS")
@@ -5241,6 +5573,7 @@ class InstantPDFIngestion:
                         extracted_scripts,
                         register_node,
                         depth=depth + 1,
+                        seen=seen,
                     )
 
         if "/Next" in action_obj:
@@ -5255,6 +5588,7 @@ class InstantPDFIngestion:
                         extracted_scripts,
                         register_node,
                         depth=depth + 1,
+                        seen=seen,
                     )
             elif next_act is not None:
                 self._check_action_for_script(
@@ -5265,37 +5599,68 @@ class InstantPDFIngestion:
                     extracted_scripts,
                     register_node,
                     depth=depth + 1,
+                    seen=seen,
                 )
 
-    def _extract_js_from_name_tree(self, node: Any, extracted_scripts: list[dict[str, Any]], script_id: str) -> None:
-        if isinstance(node, IndirectObject):
-            node = node.get_object()
-        if not isinstance(node, DictionaryObject):
+    def _extract_js_from_name_tree(
+        self,
+        node: Any,
+        extracted_scripts: list[dict[str, Any]],
+        script_id: str,
+        *,
+        depth: int = 0,
+        seen: set[tuple[str, int]] | None = None,
+    ) -> None:
+        if depth > 16 or len(extracted_scripts) >= 64:
             return
-        kids = node.get("/Kids")
-        if isinstance(kids, ArrayObject):
-            for k in kids:
-                self._extract_js_from_name_tree(k, extracted_scripts, script_id)
-        names = node.get("/Names")
-        if isinstance(names, ArrayObject):
-            for i in range(1, len(names), 2):
-                val = names[i]
-                if isinstance(val, IndirectObject):
-                    val = val.get_object()
-                if isinstance(val, DictionaryObject) and "/JS" in val:
-                    js_obj = val.get("/JS")
-                    if isinstance(js_obj, IndirectObject):
-                        js_obj = js_obj.get_object()
-                    code = _pypdf_script_text(js_obj)
-                    if code is None:
-                        continue
-                    extracted_scripts.append(
-                        {
-                            "script_id": f"{script_id}_{i}",
-                            "parent_id": script_id,
-                            "code": code,
-                        }
-                    )
+        if seen is None:
+            seen = set()
+        if len(seen) >= 256:
+            return
+        try:
+            if isinstance(node, IndirectObject):
+                visit_key = ("ind", int(node.idnum))
+                if visit_key in seen:
+                    return
+                seen.add(visit_key)
+                node = node.get_object()
+            else:
+                visit_key = ("mem", id(node))
+                if visit_key in seen:
+                    return
+                seen.add(visit_key)
+            if not isinstance(node, DictionaryObject):
+                return
+            kids = node.get("/Kids")
+            if isinstance(kids, ArrayObject):
+                for k in kids:
+                    if len(extracted_scripts) >= 64:
+                        break
+                    self._extract_js_from_name_tree(k, extracted_scripts, script_id, depth=depth + 1, seen=seen)
+            names = node.get("/Names")
+            if isinstance(names, ArrayObject):
+                for i in range(1, min(len(names), 512), 2):
+                    if len(extracted_scripts) >= 64:
+                        break
+                    val = names[i]
+                    if isinstance(val, IndirectObject):
+                        val = val.get_object()
+                    if isinstance(val, DictionaryObject) and "/JS" in val:
+                        js_obj = val.get("/JS")
+                        if isinstance(js_obj, IndirectObject):
+                            js_obj = js_obj.get_object()
+                        code = _pypdf_script_text(js_obj)
+                        if code is None:
+                            continue
+                        extracted_scripts.append(
+                            {
+                                "script_id": f"{script_id}_{i}",
+                                "parent_id": script_id,
+                                "code": code,
+                            }
+                        )
+        except RecursionError:
+            return
 
     def _build_hetero_graph(self, records: list[dict[str, Any]], raw_edges: list[dict[str, Any]]) -> dict[str, Any]:
         id_map: dict[str, int] = {}

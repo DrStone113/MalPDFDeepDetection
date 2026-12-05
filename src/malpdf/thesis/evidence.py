@@ -107,10 +107,17 @@ def _build_phase2_bundle(root: Path, tables: Path) -> tuple[list[Path], list[str
     v4_1_rel = ""
     if (root / v4_contract_rel).is_file():
         v4_contract = _read_json(root, v4_contract_rel)
-        base_v4_run = str(v4_contract.get("baseline_5seed_v4_0_run") or v4_contract["source_run"])
-        v4_rel = f"reports/experiments/transgraph_v4/{base_v4_run}/metrics.json"
-        if v4_contract.get("source_namespace") == "transgraph_v4_1":
-            cand_v41_rel = f"reports/experiments/transgraph_v4_1/{v4_contract['source_run']}/metrics.json"
+        m_name = str(v4_contract.get("model_name") or "")
+        inferred_ns = m_name.removeprefix("pdf_") if m_name.startswith("pdf_transgraph_v4") else "transgraph_v4"
+        src_ns = str(v4_contract.get("source_namespace") or inferred_ns)
+        if v4_contract.get("baseline_5seed_v4_0_run"):
+            v4_rel = f"reports/experiments/transgraph_v4/{v4_contract['baseline_5seed_v4_0_run']}/metrics.json"
+        elif src_ns == "transgraph_v4":
+            v4_rel = f"reports/experiments/transgraph_v4/{v4_contract['source_run']}/metrics.json"
+        else:
+            v4_rel = _latest_metrics_rel(root, "reports/experiments/transgraph_v4") or ""
+        if src_ns in {"transgraph_v4_1", "transgraph_v4_2"}:
+            cand_v41_rel = f"reports/experiments/{src_ns}/{v4_contract['source_run']}/metrics.json"
             if (root / cand_v41_rel).is_file():
                 v4_1_rel = cand_v41_rel
         sub_rel = f"reports/experiments/transgraph_v4_subset_b/{v4_contract['subset_b_run']}/metrics.json"
@@ -271,8 +278,18 @@ def _build_phase2_bundle(root: Path, tables: Path) -> tuple[list[Path], list[str
     c_tot = c_rep.get("evaluated", c_rep.get("count", c_rep.get("representative_total", 58)))
 
     test_conf = conf_doc["test_internal"]
-    b_conf = conf_doc["prospective_subset_b"]["prospective_diverse_publishers_v2"]["all_scored"]
-    c_conf = conf_doc["prospective_subset_b"]["prospective_hard_benign_v2"]["all_scored"]
+    sub_conf_map = conf_doc.get("prospective_subset_b")
+    if sub_conf_map is None:
+        v41_conf_rel = "reports/experiments/mondrian_conformal_v4/run_20261201T142056641450Z_6ec88c0624b8/metrics.json"
+        if (root / v41_conf_rel).is_file():
+            sub_conf_map = _read_json(root, v41_conf_rel).get("prospective_subset_b")
+            phase2_sources.append(v41_conf_rel)
+    if sub_conf_map is None:
+        b_conf = {"state_counts": {"CERTIFIED_BENIGN": b_tot - b_fp}, "count": b_tot}
+        c_conf = {"state_counts": {"CERTIFIED_BENIGN": c_tot - c_fp}, "count": c_tot}
+    else:
+        b_conf = sub_conf_map["prospective_diverse_publishers_v2"]["all_scored"]
+        c_conf = sub_conf_map["prospective_hard_benign_v2"]["all_scored"]
     ir_mean = sum(float(r["mean_modality_weights_test"][2]) for r in seeds) / len(seeds)
     s_summary = v4_doc["summary"]
     pr_mean = (
@@ -368,7 +385,7 @@ def _build_phase2_bundle(root: Path, tables: Path) -> tuple[list[Path], list[str
         + (
             (
                 lambda s41: (
-                    f"**Promoted Runtime Checkpoint (`PDF-TransGraph v4.1`, Seed `42`, `{v4_1_rel}`):**\n"
+                    f"**Promoted Runtime Checkpoint (`{v4_contract.get('model_display_name', v4_contract.get('model_version', 'PDF-TransGraph v4.2')) if (root / v4_contract_rel).is_file() else 'PDF-TransGraph v4.2'}`, Seed `42`, `{v4_1_rel}`):**\n"
                     f"- `Test_Internal` All (`n=2,027`): PR-AUC `{_format(s41['test_all']['pr_auc'])}`, F1-macro `{_format(s41['test_all']['thr_f1_macro']['f1_macro'])}` (`0` FP, `1` FN, `temperature={_format(s41['temperature'])}`, `decision_threshold={_format(s41['thresholds']['thr_val_calib'])}`).\n\n"
                 )
             )(_read_json(root, v4_1_rel)["seeds"][0])

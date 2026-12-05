@@ -490,19 +490,19 @@ def test_bug037_merged_textbook_objstm_and_project_titles_have_zero_model_signal
     }
     assert reconcile_taxonomy_observations({}, js_with_limit, "BENIGN") == set()
 
-    # Conformal purity on policy override (ZIP suffix appended to benign PDF):
+    # Conformal purity on unified 4-modality neural pass (ZIP suffix appended to benign PDF):
     poly_pdf = load_real_benign_bytes() + b"PK\x03\x04" + b"\x00" * 26
     for eng in engines:
         res = eng.scan_bytes(poly_pdf, explain=True)
         assert res.verdict == "MALICIOUS"
+        assert res.score_source == "neural_calibrated"
+        assert res.raw_model_probability == res.malware_probability
+        assert "polyglot_payload" in res.forensic_dossier["static_evidence_summary"]["reasons"]
         conf = res.forensic_dossier["conformal_analysis"]
-        assert conf["policy_override"] is True
-        assert conf["policy_reject_for_cdr"] is True
-        assert conf["score_source"] == "policy_fusion"
-        # Evaluator state & set match raw neural p-values without fake CERTIFIED_MALICIOUS
-        assert conf["conformal_state"] != "CERTIFIED_MALICIOUS"
-        if conf["conformal_state"] == "CERTIFIED_BENIGN":
-            assert conf["prediction_set"] == ["BENIGN"]
+        assert conf["policy_override"] is False
+        assert conf["score_source"] == "neural_calibrated"
+        assert conf["conformal_state"] == "CERTIFIED_MALICIOUS"
+        assert conf["prediction_set"] == ["MALICIOUS"]
 
     # True threat fixture natively achieves CERTIFIED_MALICIOUS with policy_override == False
     threat_bytes = load_real_threat_bytes()

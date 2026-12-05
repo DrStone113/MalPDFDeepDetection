@@ -106,6 +106,7 @@ def _verified_js_summary(dossier: dict[str, Any], verdict: str) -> str:
 _SCORE_SOURCE_VI = {
     "policy_fusion": "kết hợp điểm mô hình và dấu hiệu tĩnh",
     "password_locked_policy": "chính sách xử lý tệp khóa mật khẩu",
+    "threat_intel_blocklist": "danh sách chặn thông tin mối đe dọa ngoại tuyến",
     "anti_padding_subgraph_reconciliation": "chấm lại trên đồ thị con",
     "ast_semantic_calibration": "chấm đối chứng JavaScript đã xác minh",
     "navigation_semantic_calibration": "chấm đối chứng điều hướng đã xác minh",
@@ -246,6 +247,9 @@ class AIThreatExplainer:
         policy_fusion_reasons = [
             str(r) for r in ((dossier.get("semantic_verdict_enforcement") or {}).get("reasons") or []) if r
         ]
+        static_evidence_reasons = [
+            str(r) for r in ((dossier.get("static_evidence_summary") or {}).get("reasons") or []) if r
+        ]
         return {
             "status": status_str,
             "verdict": verdict,
@@ -253,6 +257,7 @@ class AIThreatExplainer:
             "raw_model_probability_pct": raw_model_pct,
             "score_source": score_source,
             "policy_fusion_reasons": policy_fusion_reasons,
+            "static_evidence_reasons": static_evidence_reasons,
             "decision_threshold_pct": thr_pct,
             "threat_type": threat_type_str,
             "threat_label": threat_label,

@@ -18,7 +18,13 @@ from malpdf.cdr.engine import is_navigation_destination
 from malpdf.models.pdf_transgraph import PDFTransGraph
 from malpdf.models.pdf_transgraph_v3 import PDFTransGraphV3, TransGraphV3Config, _segment_softmax, load_v3_weights_npz
 from malpdf.models.pdf_transgraph_v4 import PDFTransGraphV4, TransGraphV4Config, load_v4_weights_npz
-from malpdf.models.v4_graph_numpy import collate_v4_numpy_feed, single_graph_tuple
+from malpdf.models.v4_graph_numpy import (
+    SEMANTIC_EVIDENCE_ACTIVE_DIM,
+    SEMANTIC_EVIDENCE_V4_DIM,
+    collate_v4_numpy_feed,
+    extract_semantic_evidence_v4_np,
+    single_graph_tuple,
+)
 from malpdf.scanner.conformal import (
     load_conformal_calibration,
     load_strict_candidate_conformal,
@@ -31,10 +37,13 @@ from malpdf.scanner.forensic import (
     _reconcile_semantic_verdict,
     binary_score_source,
     classify_prediction_confidence,
+    mark_verified_benign_js_nodes,
     observed_ast_distribution,
     semantic_graph_selection,
+    summarize_observed_static_indicators,
 )
 from malpdf.scanner.ingestion import InstantPDFIngestion
+from malpdf.scanner.static_evidence import compute_benign_structural_consistency
 from malpdf.scanner.taxonomy import ThreatTaxonomyClassifier
 from malpdf.scanner.threat_intel import ThreatIntelProvider, inspect_threat_intel
 from malpdf.scanner.uri_head import URILexicalHeadScorer
@@ -267,6 +276,11 @@ class MalPDFScannerEngine:
             if self.is_v4 and expected_conf_sha and self.conformal is None:
                 raise FileNotFoundError("conformal_calibration_v4_unavailable")
         self.model.eval()
+        self.uses_unified_semantic_v4 = bool(
+            self.is_v4 and getattr(self.model.config, "enable_semantic_modality", False)
+        )
+        if self.uses_unified_semantic_v4 and int(self.model.config.semantic_dim) != SEMANTIC_EVIDENCE_V4_DIM:
+            raise ValueError("semantic_feature_dim_mismatch")
         self.model_path: Path | None = resolved_path
         self.weights_loaded = True
         self.parameter_count: int = int(sum(p.numel() for p in self.model.parameters()))
@@ -286,6 +300,8 @@ class MalPDFScannerEngine:
         tab: torch.Tensor,
         graph_present: bool,
         *,
+        sem_t: torch.Tensor | None = None,
+        sem_act_t: torch.Tensor | None = None,
         return_details: bool = False,
     ) -> dict[str, torch.Tensor]:
         g_tup = single_graph_tuple(nf, nt, ei, er, graph_present)
@@ -297,6 +313,11 @@ class MalPDFScannerEngine:
             nx_pad = nf.unsqueeze(0)
         else:
             nx_pad = torch.zeros((1, 1, self.node_in_dim), device=dev, dtype=tab.dtype)
+        use_sem = sem_t if self.uses_unified_semantic_v4 else None
+        use_act = sem_act_t if self.uses_unified_semantic_v4 else None
+        if self.uses_unified_semantic_v4 and use_sem is None:
+            use_sem = torch.zeros((tab.size(0), SEMANTIC_EVIDENCE_V4_DIM), device=dev, dtype=tab.dtype)
+            use_act = torch.zeros((tab.size(0), 1), device=dev, dtype=tab.dtype)
         return self.model(
             tab,
             ir_t,
@@ -310,6 +331,8 @@ class MalPDFScannerEngine:
             torch.from_numpy(feed_np["root_depth"]).to(dev),
             torch.from_numpy(feed_np["sink_dist"]).to(dev),
             torch.from_numpy(feed_np["summary_12"]).to(dev),
+            semantic_features=use_sem,
+            semantic_active=use_act,
             return_graph_details=return_details,
         )
 
@@ -337,9 +360,12 @@ class MalPDFScannerEngine:
         tok: torch.Tensor,
         tab: torch.Tensor,
         graph_present: bool,
+        *,
+        sem_t: torch.Tensor | None = None,
+        sem_act_t: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if self.is_v4:
-            output = self._forward_v4(nf, nt, ei, er, tab, graph_present)
+            output = self._forward_v4(nf, nt, ei, er, tab, graph_present, sem_t=sem_t, sem_act_t=sem_act_t)
             return output["logits"], output["weights"]
         if self.is_v3:
             output = self._forward_v3(nf, nt, ei, er, b, tab, graph_present)
@@ -364,12 +390,24 @@ class MalPDFScannerEngine:
         ei: torch.Tensor,
         er: torch.Tensor,
         graph_present: bool,
+        *,
+        sem_variants: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
     ) -> list[float]:
         if self.is_v4:
             tab_cat = torch.cat([v[2] for v in variants], dim=0)
             graphs_b = [single_graph_tuple(v[0], nt, ei, er, graph_present) for v in variants]
             feed_np = collate_v4_numpy_feed(tab_cat.detach().cpu().numpy(), graphs_b)
             dev = tab_cat.device
+            sem_cat = (
+                torch.cat([sv[0] for sv in sem_variants], dim=0)
+                if (self.uses_unified_semantic_v4 and sem_variants is not None)
+                else None
+            )
+            act_cat = (
+                torch.cat([sv[1] for sv in sem_variants], dim=0)
+                if (self.uses_unified_semantic_v4 and sem_variants is not None)
+                else None
+            )
             with self._model_lock:
                 out = self.model(
                     tab_cat,
@@ -384,6 +422,8 @@ class MalPDFScannerEngine:
                     torch.from_numpy(feed_np["root_depth"]).to(dev),
                     torch.from_numpy(feed_np["sink_dist"]).to(dev),
                     torch.from_numpy(feed_np["summary_12"]).to(dev),
+                    semantic_features=sem_cat,
+                    semantic_active=act_cat,
                 )
             return torch.sigmoid(out["logits"] / self.temperature).reshape(-1).cpu().tolist()
         n_nodes = variants[0][0].size(0)
@@ -415,6 +455,9 @@ class MalPDFScannerEngine:
         attn_weights: torch.Tensor,
         graph_present: bool,
         observed_ast: list[float],
+        *,
+        sem_t: torch.Tensor | None = None,
+        sem_act_t: torch.Tensor | None = None,
     ) -> tuple[list[float], list[float], list[float], list[float], dict[str, float]]:
         nf_grad = nf.clone().detach().requires_grad_(True)
         tab_grad = tab.clone().detach().requires_grad_(True)
@@ -423,7 +466,17 @@ class MalPDFScannerEngine:
         forward_edge_attn = []
         v4_pair_attn: torch.Tensor | None = None
         if self.is_v4:
-            result = self._forward_v4(nf_grad, nt, ei, er, tab_grad, graph_present, return_details=True)
+            result = self._forward_v4(
+                nf_grad,
+                nt,
+                ei,
+                er,
+                tab_grad,
+                graph_present,
+                sem_t=sem_t,
+                sem_act_t=sem_act_t,
+                return_details=True,
+            )
             h_tab, h_graph, h_seq = (result[key] for key in ("tab_emb", "graph_emb", "ir_emb"))
             fused_attn, logits_g = result["weights"], result["logits"]
             v4_pair_attn = result.get("pair_attn")
@@ -525,7 +578,16 @@ class MalPDFScannerEngine:
                     math.sqrt(float(noise_nf.norm(p=2).item()) ** 2 + float(noise_tab.norm(p=2).item()) ** 2)
                 )
 
-            batch_probs = self._batched_probs(variants, nt, ei, er, graph_present)
+            sem_variants: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+            if self.uses_unified_semantic_v4 and sem_t is not None and sem_act_t is not None:
+                sem_variants = [
+                    (sem_t, sem_act_t),
+                    (torch.zeros_like(sem_t), torch.zeros_like(sem_act_t)),
+                    (sem_t, sem_act_t),
+                    (sem_t, sem_act_t),
+                    (sem_t, sem_act_t),
+                ]
+            batch_probs = self._batched_probs(variants, nt, ei, er, graph_present, sem_variants=sem_variants)
             suff_prob = batch_probs[0]
             occ_prob = batch_probs[1]
             fidelity_score = max(0.0, 1.0 - abs(base_prob - suff_prob))
@@ -717,6 +779,19 @@ class MalPDFScannerEngine:
         )
         ingest_data["uri_ml_analysis"] = uri_ml_analysis
         static_dossier["uri_ml_analysis"] = uri_ml_analysis
+        sem_t: torch.Tensor | None = None
+        sem_act_t: torch.Tensor | None = None
+        if self.uses_unified_semantic_v4:
+            sem_np, sem_act_np = extract_semantic_evidence_v4_np(ingest_data)
+            sem_t = torch.from_numpy(sem_np).to(self.device)
+            sem_act_t = torch.from_numpy(sem_act_np).to(self.device)
+            ingest_data["benign_structural_consistency"] = compute_benign_structural_consistency(ingest_data)
+            static_summary = {
+                "reasons": summarize_observed_static_indicators(ingest_data),
+                "overrode_neural_verdict": False,
+            }
+            ingest_data["static_evidence_summary"] = static_summary
+            static_dossier["static_evidence_summary"] = static_summary
 
         def counterfactual(nodes: list[int], columns: list[int], baselines: list[float]) -> float:
             kept_nodes, kept_edges, edge_index = semantic_graph_selection(len(nf), ei.cpu().numpy(), nodes)
@@ -724,6 +799,19 @@ class MalPDFScannerEngine:
             edge_mask = torch.as_tensor(kept_edges, device=self.device)
             cf_tab = tab.clone()
             cf_tab[:, columns] = tab.new_tensor(baselines)
+            if getattr(self._forward, "__func__", None) is MalPDFScannerEngine._forward:
+                return self._forward(
+                    nf[node_mask],
+                    nt[node_mask],
+                    torch.as_tensor(edge_index, device=self.device),
+                    er[edge_mask],
+                    b[node_mask],
+                    torch.zeros_like(tok) if columns else tok,
+                    cf_tab,
+                    graph_present,
+                    sem_t=sem_t,
+                    sem_act_t=sem_act_t,
+                )[0].item()
             return self._forward(
                 nf[node_mask],
                 nt[node_mask],
@@ -741,18 +829,47 @@ class MalPDFScannerEngine:
             else None
         )
         with self._model_lock, torch.no_grad():
-            logits, attn_weights = self._forward(nf, nt, ei, er, b, tok, tab, graph_present)
+            if getattr(self._forward, "__func__", None) is MalPDFScannerEngine._forward:
+                logits, attn_weights = self._forward(
+                    nf, nt, ei, er, b, tok, tab, graph_present, sem_t=sem_t, sem_act_t=sem_act_t
+                )
+            else:
+                logits, attn_weights = self._forward(nf, nt, ei, er, b, tok, tab, graph_present)
             raw_logit = float(logits.item())
             raw_prob = _calibrated_probability(raw_logit, self.temperature)
-            logit_val, prob = _reconcile_semantic_verdict(
-                ingest_data,
-                raw_logit,
-                raw_prob,
-                self.decision_threshold,
-                self.temperature,
-                self.uses_regime_b,
-                counterfactual,
-            )
+            if self.uses_unified_semantic_v4:
+                if (ingest_data.get("threat_intel") or {}).get("hit"):
+                    prob = max(raw_prob, min(0.995, max(0.92, self.decision_threshold + 0.35)))
+                    logit_val = math.log(prob / (1.0 - prob)) * self.temperature
+                    ingest_data["semantic_verdict_enforcement"] = {
+                        "raw_prob": round(raw_prob, 4),
+                        "enforced_prob": round(prob, 4),
+                        "score_source": "threat_intel_blocklist",
+                        "reasons": ["offline_threat_intel"],
+                    }
+                elif password_locked and raw_prob >= self.decision_threshold:
+                    prob = self.decision_threshold / 2.0
+                    logit_val = math.log(prob / (1.0 - prob)) * self.temperature
+                    ingest_data["semantic_verdict_enforcement"] = {
+                        "raw_prob": round(raw_prob, 4),
+                        "enforced_prob": round(prob, 4),
+                        "score_source": "password_locked_policy",
+                        "reasons": ["password_locked_structure_uninspected"],
+                    }
+                else:
+                    logit_val, prob = raw_logit, raw_prob
+                    if prob < self.decision_threshold:
+                        mark_verified_benign_js_nodes(ingest_data)
+            else:
+                logit_val, prob = _reconcile_semantic_verdict(
+                    ingest_data,
+                    raw_logit,
+                    raw_prob,
+                    self.decision_threshold,
+                    self.temperature,
+                    self.uses_regime_b,
+                    counterfactual,
+                )
 
         raw_recs = ingest_data.get("raw_records", [])
         verdict = "MALICIOUS" if prob >= self.decision_threshold else "BENIGN"
@@ -792,6 +909,8 @@ class MalPDFScannerEngine:
                     attn_weights=attn_weights,
                     graph_present=graph_present,
                     observed_ast=observed_ast_distribution(ingest_data) if self.uses_regime_b else [],
+                    sem_t=sem_t,
+                    sem_act_t=sem_act_t,
                 )
             forensic_dossier = self.forensic.explain(
                 ingest_data,
@@ -1001,7 +1120,15 @@ class MalPDFScannerEngine:
                                         action = annot[ak]
                                         if not isinstance(action, pikepdf.Dictionary) or not (
                                             str(action.get("/S", ""))
-                                            in ("/JavaScript", "/Launch", "/SubmitForm", "/ImportData", "/GoToE")
+                                            in (
+                                                "/JavaScript",
+                                                "/Launch",
+                                                "/SubmitForm",
+                                                "/ImportData",
+                                                "/GoToE",
+                                                "/GoToR",
+                                                "/URI",
+                                            )
                                             or "/JS" in action
                                         ):
                                             continue
@@ -1054,10 +1181,23 @@ class MalPDFScannerEngine:
         tab_key = "v4_tab_features" if self.is_v4 else ("v3_tab_features" if self.is_v3 else "tab_features")
         tab = ingest_data[tab_key].to(self.device)
         graph_present = ingest_data.get("graph_present", True)
+        abl_sem_base: torch.Tensor | None = None
+        abl_sem_act: torch.Tensor | None = None
+        if self.uses_unified_semantic_v4:
+            pw_locked = bool((ingest_data.get("encryption_analysis") or {}).get("password_locked"))
+            ingest_data["uri_ml_analysis"] = self.uri_head.score_pdf_uris(
+                () if pw_locked else (ingest_data.get("extracted_uris") or ()),
+                qr_uris=() if pw_locked else ((ingest_data.get("qr_analysis") or {}).get("decoded_uris") or ()),
+            )
+            s_np, sa_np = extract_semantic_evidence_v4_np(ingest_data)
+            abl_sem_base = torch.from_numpy(s_np).to(self.device)
+            abl_sem_act = torch.from_numpy(sa_np).to(self.device)
 
         with torch.no_grad():
             with self._model_lock:
-                base_logits, _ = self._forward(nf, nt, ei, er, b, tok, tab, graph_present)
+                base_logits, _ = self._forward(
+                    nf, nt, ei, er, b, tok, tab, graph_present, sem_t=abl_sem_base, sem_act_t=abl_sem_act
+                )
             prob_before = float(torch.sigmoid(base_logits / self.temperature).item())
             logit_before = float(base_logits.item())
 
@@ -1149,7 +1289,7 @@ class MalPDFScannerEngine:
                 verdict_after = chosen_res.verdict
                 energy_after = chosen_res.ood_score
                 bounded_prob = min(max(prob_after, 1e-7), 1.0 - 1e-7)
-                logit_after = math.log(bounded_prob / (1.0 - bounded_prob))
+                logit_after = math.log(bounded_prob / (1.0 - bounded_prob)) * self.temperature
                 prob_delta = round(prob_after - prob_before, 4)
                 latency_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
                 actual_excised_nodes = len(chosen_excised_nodes)
@@ -1231,10 +1371,31 @@ class MalPDFScannerEngine:
             ablated_ei = ei
             ablated_er = er
 
+        abl_sem_masked = abl_sem_base.clone() if abl_sem_base is not None else None
+        if abl_sem_masked is not None:
+            total_triggers = sum(1 for r in raw_recs if r.get("is_threat_trigger"))
+            if is_trigger_node and (ablate_mode != "surgical" or total_triggers <= 1):
+                abl_sem_masked[:, :SEMANTIC_EVIDENCE_ACTIVE_DIM] = 0.0
+            elif target_kind == "script":
+                abl_sem_masked[:, :9] = 0.0
+            elif target_kind == "annotation":
+                abl_sem_masked[:, 11:16] = 0.0
+            elif target_kind in ("action", "filespec"):
+                abl_sem_masked[:, 16:19] = 0.0
+
         with torch.no_grad():
             with self._model_lock:
                 abl_logits, _ = self._forward(
-                    ablated_nf, nt, ablated_ei, ablated_er, b, ablated_tok, ablated_tab, graph_present
+                    ablated_nf,
+                    nt,
+                    ablated_ei,
+                    ablated_er,
+                    b,
+                    ablated_tok,
+                    ablated_tab,
+                    graph_present,
+                    sem_t=abl_sem_masked,
+                    sem_act_t=abl_sem_act,
                 )
             prob_after = float(torch.sigmoid(abl_logits / self.temperature).item())
             logit_after = float(abl_logits.item())

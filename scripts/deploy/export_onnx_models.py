@@ -47,8 +47,11 @@ from malpdf.models.uri_lexical_head_v4 import (
 from malpdf.models.v4_graph_numpy import (
     EXPECTED_MULTILABEL_V4_ONNX_INPUTS,
     EXPECTED_MULTILABEL_V4_ONNX_OUTPUTS,
+    EXPECTED_UNIFIED_V4_ONNX_INPUTS,
+    SEMANTIC_EVIDENCE_V4_DIM,
     build_runtime_multilabel_v4_feed_np,
     collate_v4_numpy_feed,
+    extract_semantic_evidence_v4_np,
     single_graph_tuple,
     validate_multilabel_v4_contract_np,
 )
@@ -336,10 +339,81 @@ class ONNXPDFTransGraphV4(nn.Module):
             graph_present = node_pad_mask.sum(dim=1) > 0.5
             ir_present = (action_ir_active.squeeze(-1) > 0.5) & graph_present
             all_three = has_tab & graph_present & ir_present
+            e_ir_raw = self.model.action_ir_encoder(action_ir_features)
             tab_aux = self.model.tab_aux_head(e_tab).squeeze(-1)
             graph_aux = self.model.graph_aux_head(e_graph).squeeze(-1)
-            ir_aux = self.model.ir_aux_head(ir_masked).squeeze(-1)
+            ir_aux = self.model.ir_aux_head(e_ir_raw).squeeze(-1)
             logits, _ = self.model.apply_consensus_gate(logits, tab_aux, graph_aux, ir_aux, all_three)
+        return logits, weights, pair_attn, gate_w
+
+
+class ONNXUnifiedPDFTransGraphV4(nn.Module):
+    """100% branchless opset-17 14-input ONNX wrapper for Unified 4-Modality PDFTransGraphV4."""
+
+    def __init__(self, model: PDFTransGraphV4) -> None:
+        super().__init__()
+        if not model.config.enable_semantic_modality or model.semantic_integrator is None:
+            raise ValueError("ONNXUnifiedPDFTransGraphV4 requires enable_semantic_modality=True")
+        self.model = model
+
+    def forward(
+        self,
+        tabular_features: torch.Tensor,
+        action_ir_features: torch.Tensor,
+        action_ir_active: torch.Tensor,
+        node_features: torch.Tensor,
+        node_types: torch.Tensor,
+        deg_features: torch.Tensor,
+        node_pad_mask: torch.Tensor,
+        spd: torch.Tensor,
+        direct_rel: torch.Tensor,
+        root_depth: torch.Tensor,
+        sink_dist: torch.Tensor,
+        summary_12: torch.Tensor,
+        semantic_features: torch.Tensor,
+        semantic_active: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        fused, weights, pair_attn, gate_w, e_tab, e_graph, _ir_masked = _onnx_v4_encode_multimodal(
+            self.model,
+            tabular_features,
+            action_ir_features,
+            action_ir_active,
+            node_features,
+            node_types,
+            deg_features,
+            node_pad_mask,
+            spd,
+            direct_rel,
+            root_depth,
+            sink_dist,
+            summary_12,
+        )
+        e_ir_raw = self.model.action_ir_encoder(action_ir_features)
+        struct_logits = self.model.classifier(fused).squeeze(-1)
+        has_tab = tabular_features[:, 0] > -1e30
+        graph_present = node_pad_mask.sum(dim=1) > 0.5
+        ir_present = (action_ir_active.squeeze(-1) > 0.5) & graph_present
+        mod_mask = torch.stack((has_tab, graph_present, ir_present), dim=-1)
+        tab_aux = self.model.tab_aux_head(e_tab).squeeze(-1)
+        graph_aux = self.model.graph_aux_head(e_graph).squeeze(-1)
+        ir_aux = self.model.ir_aux_head(e_ir_raw).squeeze(-1)
+        if self.model.config.enable_consensus_gate:
+            all_three = has_tab & graph_present & ir_present
+            struct_logits, _ = self.model.apply_consensus_gate(struct_logits, tab_aux, graph_aux, ir_aux, all_three)
+        assert self.model.semantic_integrator is not None
+        logits, _sem_gate, _sem_shift = self.model.semantic_integrator(
+            e_tab,
+            e_graph,
+            e_ir_raw,
+            mod_mask,
+            fused,
+            struct_logits,
+            tab_aux,
+            graph_aux,
+            ir_aux,
+            semantic_features,
+            semantic_active,
+        )
         return logits, weights, pair_attn, gate_w
 
 
@@ -361,9 +435,16 @@ def export_candidate_v4_onnx(
             raise ValueError("candidate_export_outside_allowed_root")
     resolved_out.parent.mkdir(parents=True, exist_ok=True)
     pt_model = model.to("cpu").eval()
-    wrapper = ONNXPDFTransGraphV4(pt_model).eval()
-    dummy_feed = sample_feeds[0]
-    input_names = list(EXPECTED_MULTILABEL_V4_ONNX_INPUTS[:-1])
+    is_unified = bool(pt_model.config.enable_semantic_modality)
+    wrapper: nn.Module = (
+        ONNXUnifiedPDFTransGraphV4(pt_model).eval() if is_unified else ONNXPDFTransGraphV4(pt_model).eval()
+    )
+    dummy_feed = dict(sample_feeds[0])
+    if is_unified and "semantic_features" not in dummy_feed:
+        bsz_d = int(dummy_feed["tabular_features"].shape[0])
+        dummy_feed["semantic_features"] = np.zeros((bsz_d, SEMANTIC_EVIDENCE_V4_DIM), dtype=np.float32)
+        dummy_feed["semantic_active"] = np.zeros((bsz_d, 1), dtype=np.float32)
+    input_names = list(EXPECTED_UNIFIED_V4_ONNX_INPUTS if is_unified else EXPECTED_MULTILABEL_V4_ONNX_INPUTS[:-1])
     dummy_args = tuple(torch.from_numpy(dummy_feed[name]) for name in input_names)
     dynamic_axes = {
         "tabular_features": {0: "batch"},
@@ -383,6 +464,9 @@ def export_candidate_v4_onnx(
         "pair_attn": {0: "batch", 1: "num_nodes", 2: "num_nodes"},
         "node_gate_weights": {0: "batch", 1: "num_nodes"},
     }
+    if is_unified:
+        dynamic_axes["semantic_features"] = {0: "batch"}
+        dynamic_axes["semantic_active"] = {0: "batch"}
     torch.onnx.export(
         wrapper,
         dummy_args,
@@ -642,7 +726,32 @@ def _offline_binary_rows(path: Path, key: str, expected_count: int) -> list[dict
     return list(rows.values()) if isinstance(rows, dict) else rows
 
 
+_CACHED_PARITY_URI_SCORER: URILexicalHeadScorer | None = None
+
+
+def _get_parity_uri_scorer() -> URILexicalHeadScorer:
+    global _CACHED_PARITY_URI_SCORER
+    if _CACHED_PARITY_URI_SCORER is None:
+        _CACHED_PARITY_URI_SCORER = URILexicalHeadScorer(
+            contract_path=URI_HEAD_V4_CONTRACT_PATH,
+            onnx_path=None,
+            npz_path=PT_URI_HEAD_V4_PATH,
+            prefer_onnx=False,
+        )
+    return _CACHED_PARITY_URI_SCORER
+
+
 def _v4_pytorch_forward(model: PDFTransGraphV4, feed: dict[str, np.ndarray]) -> dict[str, torch.Tensor]:
+    sem_f = (
+        torch.from_numpy(feed["semantic_features"])
+        if (model.config.enable_semantic_modality and "semantic_features" in feed)
+        else None
+    )
+    sem_a = (
+        torch.from_numpy(feed["semantic_active"])
+        if (model.config.enable_semantic_modality and "semantic_active" in feed)
+        else None
+    )
     return model(
         torch.from_numpy(feed["tabular_features"]),
         torch.from_numpy(feed["action_ir_features"]),
@@ -656,16 +765,25 @@ def _v4_pytorch_forward(model: PDFTransGraphV4, feed: dict[str, np.ndarray]) -> 
         torch.from_numpy(feed["root_depth"]),
         torch.from_numpy(feed["sink_dist"]),
         torch.from_numpy(feed["summary_12"]),
+        semantic_features=sem_f,
+        semantic_active=sem_a,
         return_graph_details=True,
     )
 
 
 @torch.inference_mode()
 def _v4_parity(model: PDFTransGraphV4, session: ort.InferenceSession, feed: dict[str, np.ndarray]) -> float:
-    expected = _v4_pytorch_forward(model, feed)
-    logits, weights, _pair_attn, node_attn = session.run(None, feed)
+    full_feed = dict(feed)
+    sess_input_names = {inp.name for inp in session.get_inputs()}
+    if "semantic_features" in sess_input_names and "semantic_features" not in full_feed:
+        bsz_p = int(full_feed["tabular_features"].shape[0])
+        full_feed["semantic_features"] = np.zeros((bsz_p, SEMANTIC_EVIDENCE_V4_DIM), dtype=np.float32)
+        full_feed["semantic_active"] = np.zeros((bsz_p, 1), dtype=np.float32)
+    expected = _v4_pytorch_forward(model, full_feed)
+    ort_feed = {name: full_feed[name] for name in sess_input_names}
+    logits, weights, _pair_attn, node_attn = session.run(None, ort_feed)
     np.testing.assert_allclose(weights, expected["weights"].numpy(), rtol=0.0, atol=1e-6)
-    if float(feed["node_pad_mask"].sum()) == 0.0:
+    if float(full_feed["node_pad_mask"].sum()) == 0.0:
         np.testing.assert_array_equal(node_attn, 0.0)
     error = float(np.max(np.abs(expected["logits"].numpy() - logits)))
     if not np.isfinite(error):
@@ -673,7 +791,13 @@ def _v4_parity(model: PDFTransGraphV4, session: ort.InferenceSession, feed: dict
     return error
 
 
-def _v4_offline_feed(row: dict, center: np.ndarray, scale: np.ndarray) -> dict[str, np.ndarray]:
+def _v4_offline_feed(
+    row: dict,
+    center: np.ndarray,
+    scale: np.ndarray,
+    *,
+    include_semantic: bool = False,
+) -> dict[str, np.ndarray]:
     vector = np.asarray(row["vector_v3"], dtype=np.float32)
     raw = vector[list(REGIME_B_INDICES)]
     if not np.isfinite(raw).all():
@@ -691,7 +815,9 @@ def _v4_offline_feed(row: dict, center: np.ndarray, scale: np.ndarray) -> dict[s
         if nf
         else None
     )
-    return collate_v4_numpy_feed(tab, [graph_tup])
+    sem_b = np.zeros((1, SEMANTIC_EVIDENCE_V4_DIM), dtype=np.float32) if include_semantic else None
+    act_b = np.zeros((1, 1), dtype=np.float32) if include_semantic else None
+    return collate_v4_numpy_feed(tab, [graph_tup], semantic_batch=sem_b, semantic_active_batch=act_b)
 
 
 def _fixture_binary_inputs(ingested: dict[str, object]) -> dict[str, np.ndarray]:
@@ -705,7 +831,21 @@ def _fixture_binary_inputs(ingested: dict[str, object]) -> dict[str, np.ndarray]
         ingested["edge_rel"],  # type: ignore[arg-type]
         bool(ingested["graph_present"]),
     )
-    return collate_v4_numpy_feed(v4_tab.numpy(), [g_tup])
+    ing_mut = dict(ingested)
+    if "uri_ml_analysis" not in ing_mut:
+        pw_locked = bool((ing_mut.get("encryption_analysis") or {}).get("password_locked"))  # type: ignore[union-attr]
+        scorer = _get_parity_uri_scorer()
+        ing_mut["uri_ml_analysis"] = scorer.score_pdf_uris(
+            () if pw_locked else (ing_mut.get("extracted_uris") or ()),  # type: ignore[arg-type]
+            qr_uris=() if pw_locked else ((ing_mut.get("qr_analysis") or {}).get("decoded_uris") or ()),  # type: ignore[union-attr]
+        )
+    sem_np, act_np = extract_semantic_evidence_v4_np(ing_mut)
+    return collate_v4_numpy_feed(
+        v4_tab.numpy(),
+        [g_tup],
+        semantic_batch=sem_np,
+        semantic_active_batch=act_np,
+    )
 
 
 def _binary_parity(
@@ -1006,7 +1146,10 @@ def _export_and_verify_v4(models_dir: Path, configs_dir: Path) -> dict[str, obje
 
     pt_bin = PDFTransGraphV4(TransGraphV4Config(**contract["model_config"])).eval()
     load_v4_weights_npz(pt_bin, PT_V4_BINARY_PATH)
-    onnx_bin = ONNXPDFTransGraphV4(pt_bin).eval()
+    is_unified_bin = bool(pt_bin.config.enable_semantic_modality)
+    onnx_bin: nn.Module = (
+        ONNXUnifiedPDFTransGraphV4(pt_bin).eval() if is_unified_bin else ONNXPDFTransGraphV4(pt_bin).eval()
+    )
 
     dummy_feed = collate_v4_numpy_feed(
         np.zeros((2, 29), dtype=np.float32),
@@ -1020,47 +1163,40 @@ def _export_and_verify_v4(models_dir: Path, configs_dir: Path) -> dict[str, obje
             ),
             None,
         ],
+        semantic_batch=np.zeros((2, SEMANTIC_EVIDENCE_V4_DIM), dtype=np.float32) if is_unified_bin else None,
+        semantic_active_batch=np.zeros((2, 1), dtype=np.float32) if is_unified_bin else None,
     )
-    input_names = [
-        "tabular_features",
-        "action_ir_features",
-        "action_ir_active",
-        "node_features",
-        "node_types",
-        "deg_features",
-        "node_pad_mask",
-        "spd",
-        "direct_rel",
-        "root_depth",
-        "sink_dist",
-        "summary_12",
-    ]
+    input_names = list(EXPECTED_UNIFIED_V4_ONNX_INPUTS if is_unified_bin else EXPECTED_MULTILABEL_V4_ONNX_INPUTS[:-1])
     dummy_args = tuple(torch.from_numpy(dummy_feed[k]) for k in input_names)
     bin_onnx_path = models_dir / "pdf_transgraph_v4.onnx"
+    bin_dyn_axes = {
+        "tabular_features": {0: "batch_size"},
+        "action_ir_features": {0: "batch_size"},
+        "action_ir_active": {0: "batch_size"},
+        "node_features": {0: "batch_size", 1: "num_nodes"},
+        "node_types": {0: "batch_size", 1: "num_nodes"},
+        "deg_features": {0: "batch_size", 1: "num_nodes"},
+        "node_pad_mask": {0: "batch_size", 1: "num_nodes"},
+        "spd": {0: "batch_size", 1: "num_nodes", 2: "num_nodes"},
+        "direct_rel": {0: "batch_size", 1: "num_nodes", 2: "num_nodes"},
+        "root_depth": {0: "batch_size", 1: "num_nodes"},
+        "sink_dist": {0: "batch_size", 1: "num_nodes"},
+        "summary_12": {0: "batch_size"},
+        "logits": {0: "batch_size"},
+        "attn_weights": {0: "batch_size"},
+        "pair_attn": {0: "batch_size", 1: "num_nodes", 2: "num_nodes"},
+        "node_attn": {0: "batch_size", 1: "num_nodes"},
+    }
+    if is_unified_bin:
+        bin_dyn_axes["semantic_features"] = {0: "batch_size"}
+        bin_dyn_axes["semantic_active"] = {0: "batch_size"}
     torch.onnx.export(
         onnx_bin,
         dummy_args,
         str(bin_onnx_path),
         input_names=input_names,
         output_names=["logits", "attn_weights", "pair_attn", "node_attn"],
-        dynamic_axes={
-            "tabular_features": {0: "batch_size"},
-            "action_ir_features": {0: "batch_size"},
-            "action_ir_active": {0: "batch_size"},
-            "node_features": {0: "batch_size", 1: "num_nodes"},
-            "node_types": {0: "batch_size", 1: "num_nodes"},
-            "deg_features": {0: "batch_size", 1: "num_nodes"},
-            "node_pad_mask": {0: "batch_size", 1: "num_nodes"},
-            "spd": {0: "batch_size", 1: "num_nodes", 2: "num_nodes"},
-            "direct_rel": {0: "batch_size", 1: "num_nodes", 2: "num_nodes"},
-            "root_depth": {0: "batch_size", 1: "num_nodes"},
-            "sink_dist": {0: "batch_size", 1: "num_nodes"},
-            "summary_12": {0: "batch_size"},
-            "logits": {0: "batch_size"},
-            "attn_weights": {0: "batch_size"},
-            "pair_attn": {0: "batch_size", 1: "num_nodes", 2: "num_nodes"},
-            "node_attn": {0: "batch_size", 1: "num_nodes"},
-        },
+        dynamic_axes=bin_dyn_axes,
         opset_version=17,
         do_constant_folding=True,
         dynamo=False,
@@ -1099,9 +1235,23 @@ def _export_and_verify_v4(models_dir: Path, configs_dir: Path) -> dict[str, obje
     sample_ml_feeds: list[dict[str, np.ndarray]] = []
     for sample_bytes in (tb, bb, db):
         d = ing.ingest(sample_bytes)
+        if is_unified_bin:
+            pw_s = bool((d.get("encryption_analysis") or {}).get("password_locked"))
+            d["uri_ml_analysis"] = _get_parity_uri_scorer().score_pdf_uris(
+                () if pw_s else (d.get("extracted_uris") or ()),
+                qr_uris=() if pw_s else ((d.get("qr_analysis") or {}).get("decoded_uris") or ()),
+            )
+            sem_s, act_s = extract_semantic_evidence_v4_np(d)
+        else:
+            sem_s, act_s = None, None
         nf, nt, ei, er = d["node_features"], d["node_types"], d["edge_index"], d["edge_rel"]
         g_tup = single_graph_tuple(nf, nt, ei, er, d["graph_present"])
-        v4_feed = collate_v4_numpy_feed(d["v4_tab_features"].numpy(), [g_tup])
+        v4_feed = collate_v4_numpy_feed(
+            d["v4_tab_features"].numpy(),
+            [g_tup],
+            semantic_batch=sem_s,
+            semantic_active_batch=act_s,
+        )
         max_bin_diff = max(max_bin_diff, _v4_parity(pt_bin, bin_sess, v4_feed))
 
         rt = d.get("raw_tokens") or scan_raw_pdf_tokens(sample_bytes)
@@ -1209,6 +1359,14 @@ def _export_and_verify_v4(models_dir: Path, configs_dir: Path) -> dict[str, obje
             (configs_dir / config_path.name).write_bytes(raw_cfg)
 
     d_bench = ing.ingest(tb)
+    if is_unified_bin:
+        d_bench["uri_ml_analysis"] = _get_parity_uri_scorer().score_pdf_uris(
+            d_bench.get("extracted_uris") or (),
+            qr_uris=(d_bench.get("qr_analysis") or {}).get("decoded_uris") or (),
+        )
+        sem_bch, act_bch = extract_semantic_evidence_v4_np(d_bench)
+    else:
+        sem_bch, act_bch = None, None
     nf_b, nt_b, ei_b, er_b = (
         d_bench["node_features"],
         d_bench["node_types"],
@@ -1218,6 +1376,8 @@ def _export_and_verify_v4(models_dir: Path, configs_dir: Path) -> dict[str, obje
     ort_bin_feed = collate_v4_numpy_feed(
         d_bench["v4_tab_features"].numpy(),
         [single_graph_tuple(nf_b, nt_b, ei_b, er_b, d_bench["graph_present"])],
+        semantic_batch=sem_bch,
+        semantic_active_batch=act_bch,
     )
     ort_ml_feed = sample_ml_feeds[0]
 
