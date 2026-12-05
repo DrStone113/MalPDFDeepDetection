@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
+from functools import lru_cache
 import ipaddress
 import math
 import re
@@ -546,8 +547,7 @@ def is_xml_xmp_namespace_uri(raw_uri: str) -> bool:
     )
 
 
-def is_allowlisted_uri(raw_uri: str) -> bool:
-    """Subdomain-aware closed high-trust allowlist excluding shared/user-content hosting roots."""
+def _is_allowlisted_uri_impl(raw_uri: str) -> bool:
     if _has_backslash_in_authority(raw_uri):
         return False
     if is_xml_xmp_namespace_uri(raw_uri):
@@ -578,6 +578,18 @@ def is_allowlisted_uri(raw_uri: str) -> bool:
     if len(labels) >= 3 and f"{labels[-2]}.{labels[-1]}" in _ALLOWLISTED_TLDS:
         return True
     return False
+
+
+@lru_cache(maxsize=4096)
+def _is_allowlisted_uri_cached(raw_uri: str) -> bool:
+    return _is_allowlisted_uri_impl(raw_uri)
+
+
+def is_allowlisted_uri(raw_uri: str) -> bool:
+    """Subdomain-aware closed high-trust allowlist excluding shared/user-content hosting roots."""
+    if type(raw_uri) is str and len(raw_uri) <= 2048:
+        return _is_allowlisted_uri_cached(raw_uri)
+    return _is_allowlisted_uri_impl(raw_uri)
 
 
 def extract_plain_text_urls(text: str, *, max_urls: int = 64) -> list[str]:

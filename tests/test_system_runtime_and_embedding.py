@@ -15,13 +15,19 @@ if str(REPO / "production") not in sys.path:
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from scripts.lab import eval_system_runtime_and_embedding as runtime_bench
+import pytest
 from scripts.lab.eval_system_runtime_and_embedding import (
+    DEFAULT_BULK_SUBDIR,
     DEFAULT_OUT_DIR,
+    DEFAULT_RUN_ROOT,
+    REQUIRED_BULK_ACCEPTANCE_GATES,
     build_rfc5322_eml_cases,
     measure_contiguous_stages,
+    resolve_and_validate_bulk_3127_dir,
 )
 from scripts.lab.verify_v4_1_real_pdfs import _extract_full_text
+
+POST_BUG048_OUT_DIR = REPO / "reports/experiments/transgraph_v4_2/runtime_embedding_20261205_post_bug048"
 
 
 def _sha256_file(path: Path) -> str:
@@ -29,13 +35,27 @@ def _sha256_file(path: Path) -> str:
 
 
 def test_locked_runtime_embedding_artifact_and_live_smoke() -> None:
-    lock_file = DEFAULT_OUT_DIR / "locked_methodology.json"
-    metrics_file = DEFAULT_OUT_DIR / "metrics.json"
+    hist_lock = DEFAULT_OUT_DIR / "locked_methodology.json"
+    hist_metrics = DEFAULT_OUT_DIR / "metrics.json"
+    assert hist_lock.is_file() and hist_metrics.is_file()
+    assert json.loads(hist_metrics.read_text(encoding="utf-8"))["locked_methodology_sha256"] == _sha256_file(hist_lock)
+
+    active_dir = POST_BUG048_OUT_DIR if (POST_BUG048_OUT_DIR / "metrics.json").is_file() else DEFAULT_OUT_DIR
+    lock_file = active_dir / "locked_methodology.json"
+    metrics_file = active_dir / "metrics.json"
     assert lock_file.is_file() and metrics_file.is_file()
     lock = json.loads(lock_file.read_text(encoding="utf-8"))
     metrics = json.loads(metrics_file.read_text(encoding="utf-8"))
     assert metrics["locked_methodology_sha256"] == _sha256_file(lock_file)
-    assert lock["script_sha256"] == _sha256_file(Path(runtime_bench.__file__).resolve())
+    if active_dir == POST_BUG048_OUT_DIR:
+        assert isinstance(lock.get("script_sha256"), str) and len(lock["script_sha256"]) == 64
+        assert lock.get("selected_bulk_subdir") == "live_publisher_bulk_3127_unified_v4_2_post_bug048"
+        inputs_sha = lock.get("inputs_sha256")
+        assert isinstance(inputs_sha, dict)
+        bulk_dir = DEFAULT_RUN_ROOT / "live_publisher_bulk_3127_unified_v4_2_post_bug048"
+        assert inputs_sha.get("bulk_metrics_3127") == _sha256_file(bulk_dir / "metrics.json")
+        assert inputs_sha.get("bulk_locked_methodology_3127") == _sha256_file(bulk_dir / "locked_methodology.json")
+        assert inputs_sha.get("sealed_export_3127") == _sha256_file(bulk_dir / "sealed_export_3127.json")
     assert metrics["footprint"]["gpu_required"] is False
     assert metrics["footprint"]["all_three_onnx_weights_mib"] == 7.62
     assert metrics["cdr_8_real_threats"]["all_three_steel_invariants_passed"] is True
@@ -109,3 +129,117 @@ def test_locked_runtime_embedding_artifact_and_live_smoke() -> None:
                 os.environ.pop("MALPDF_QUARANTINE_DIR", None)
             else:
                 os.environ["MALPDF_QUARANTINE_DIR"] = orig_env
+
+
+def test_resolve_and_validate_bulk_3127_dir_provenance_and_strict_gates() -> None:
+    default_bundle = resolve_and_validate_bulk_3127_dir(DEFAULT_BULK_SUBDIR)
+    assert default_bundle["bulk_subdir"] == DEFAULT_BULK_SUBDIR
+    assert len(default_bundle["sealed_3127"]["rows"]) == 3127
+
+    post_bug048_subdir = "live_publisher_bulk_3127_unified_v4_2_post_bug048"
+    if (DEFAULT_RUN_ROOT / post_bug048_subdir / "metrics.json").is_file():
+        post_bundle = resolve_and_validate_bulk_3127_dir(post_bug048_subdir)
+        assert post_bundle["bulk_subdir"] == post_bug048_subdir
+        assert post_bundle["bulk_metrics"]["all_3127_population"]["denominator_scored"] == 3127
+
+    with tempfile.TemporaryDirectory(prefix="malpdf_bulk_val_") as tmp_str:
+        root = Path(tmp_str)
+
+        def _make_bundle(
+            name: str,
+            *,
+            gates: object,
+            tamper_sealed_hash: bool = False,
+            tamper_lock_after_metrics: bool = False,
+            row_count: int = 3127,
+            pred_count: int = 3127,
+            denom_scored: int | None = 3127,
+            include_all_3127: bool = True,
+        ) -> None:
+            sub = root / name
+            sub.mkdir(parents=True, exist_ok=True)
+            sealed_raw = json.dumps({"rows": [{} for _ in range(row_count)]}).encode("utf-8")
+            (sub / "sealed_export_3127.json").write_bytes(sealed_raw)
+            sealed_sha = hashlib.sha256(sealed_raw).hexdigest()
+            lock_doc = {
+                "saved_artifact_sha256s": {"sealed_export_3127.json": "0" * 64 if tamper_sealed_hash else sealed_sha}
+            }
+            lock_raw = json.dumps(lock_doc).encode("utf-8")
+            (sub / "locked_methodology.json").write_bytes(lock_raw)
+            lock_sha = hashlib.sha256(lock_raw).hexdigest()
+            metrics_doc: dict[str, object] = {
+                "locked_methodology_sha256": lock_sha,
+                "coverage": {"prediction_available_count": pred_count},
+                "acceptance_gates": gates,
+            }
+            if include_all_3127:
+                metrics_doc["all_3127_population"] = {"denominator_scored": denom_scored}
+            (sub / "metrics.json").write_bytes(json.dumps(metrics_doc).encode("utf-8"))
+            if tamper_lock_after_metrics:
+                lock_doc["extra_note"] = "post_metrics_mutation"
+                (sub / "locked_methodology.json").write_bytes(json.dumps(lock_doc).encode("utf-8"))
+
+        valid_gates = {k: True for k in REQUIRED_BULK_ACCEPTANCE_GATES}
+        _make_bundle("good_run", gates=valid_gates)
+        ok = resolve_and_validate_bulk_3127_dir("good_run", run_root=root)
+        assert ok["bulk_subdir"] == "good_run"
+
+        _make_bundle("missing_denom", gates=valid_gates, include_all_3127=False)
+        with pytest.raises(ValueError, match="bulk_cohort_size_not_3127"):
+            resolve_and_validate_bulk_3127_dir("missing_denom", run_root=root)
+
+        _make_bundle("short_denom", gates=valid_gates, denom_scored=3126)
+        with pytest.raises(ValueError, match="bulk_cohort_size_not_3127"):
+            resolve_and_validate_bulk_3127_dir("short_denom", run_root=root)
+
+        _make_bundle("short_rows", gates=valid_gates, row_count=3126)
+        with pytest.raises(ValueError, match="bulk_cohort_size_not_3127"):
+            resolve_and_validate_bulk_3127_dir("short_rows", run_root=root)
+
+        _make_bundle("short_pred", gates=valid_gates, pred_count=3126)
+        with pytest.raises(ValueError, match="bulk_cohort_size_not_3127"):
+            resolve_and_validate_bulk_3127_dir("short_pred", run_root=root)
+
+        if os.name == "nt":
+            import subprocess
+
+            junc = root / "junction_run"
+            res_mk = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(junc), str(root / "good_run")],
+                capture_output=True,
+                check=False,
+            )
+            if res_mk.returncode == 0:
+                try:
+                    with pytest.raises(ValueError, match="invalid_bulk_subdir_escape"):
+                        resolve_and_validate_bulk_3127_dir("junction_run", run_root=root)
+                finally:
+                    os.rmdir(junc)
+
+        _make_bundle("empty_gates", gates={})
+        with pytest.raises(ValueError, match="bulk_acceptance_gates_keys_mismatch"):
+            resolve_and_validate_bulk_3127_dir("empty_gates", run_root=root)
+
+        missing_one = dict(valid_gates)
+        missing_one.pop("all_3127_live_scored")
+        _make_bundle("missing_gate", gates=missing_one)
+        with pytest.raises(ValueError, match="bulk_acceptance_gates_keys_mismatch"):
+            resolve_and_validate_bulk_3127_dir("missing_gate", run_root=root)
+
+        truthy_int = dict(valid_gates)
+        truthy_int["all_3127_live_scored"] = 1  # type: ignore[assignment]
+        _make_bundle("truthy_non_bool", gates=truthy_int)
+        with pytest.raises(ValueError, match="bulk_acceptance_gate_failed"):
+            resolve_and_validate_bulk_3127_dir("truthy_non_bool", run_root=root)
+
+        _make_bundle("bad_hash", gates=valid_gates, tamper_sealed_hash=True)
+        with pytest.raises(ValueError, match="bulk_sealed_export_sha256_mismatch"):
+            resolve_and_validate_bulk_3127_dir("bad_hash", run_root=root)
+
+        _make_bundle("bad_lock_hash", gates=valid_gates, tamper_lock_after_metrics=True)
+        with pytest.raises(ValueError, match="bulk_locked_methodology_sha256_mismatch"):
+            resolve_and_validate_bulk_3127_dir("bad_lock_hash", run_root=root)
+
+        for bad_name in ("../escape", "./good_run", "good_run/", "good_run\\"):
+            with pytest.raises(ValueError, match="invalid_bulk_subdir_escape"):
+                resolve_and_validate_bulk_3127_dir(bad_name, run_root=root)

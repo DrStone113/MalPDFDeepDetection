@@ -17,6 +17,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,17 +57,197 @@ from malpdf.scanner.forensic import (
 )
 
 MANIFEST_PATH = REPO / "production/configs/onnx_manifest.json"
-SEALED_BULK_3127_PATH = (
-    REPO
-    / "reports/experiments/transgraph_v4_2/run_20261205T093636091608Z_1d46e41bef90"
-    / "live_publisher_bulk_3127_unified_v4_2/sealed_export_3127.json"
-)
-BULK_METRICS_PATH = (
-    REPO
-    / "reports/experiments/transgraph_v4_2/run_20261205T093636091608Z_1d46e41bef90"
-    / "live_publisher_bulk_3127_unified_v4_2/metrics.json"
-)
+DEFAULT_RUN_ROOT = REPO / "reports/experiments/transgraph_v4_2/run_20261205T093636091608Z_1d46e41bef90"
+DEFAULT_BULK_SUBDIR = "live_publisher_bulk_3127_unified_v4_2"
+SEALED_BULK_3127_PATH = DEFAULT_RUN_ROOT / DEFAULT_BULK_SUBDIR / "sealed_export_3127.json"
+BULK_METRICS_PATH = DEFAULT_RUN_ROOT / DEFAULT_BULK_SUBDIR / "metrics.json"
 DEFAULT_OUT_DIR = REPO / "reports/experiments/transgraph_v4_2/runtime_embedding_20261205"
+REQUIRED_BULK_ACCEPTANCE_GATES: frozenset[str] = frozenset(
+    {
+        "all_3127_live_scored",
+        "zero_policy_fusion_overrides",
+        "zero_verdict_conformal_contradictions",
+        "conformal_benign_coverage_ge_99pct",
+        "conformal_false_malicious_le_alpha_1pct",
+        "unified_fp_strictly_better_than_prior_25",
+    }
+)
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag))
+
+
+def resolve_and_validate_bulk_3127_dir(
+    bulk_subdir: str = DEFAULT_BULK_SUBDIR,
+    *,
+    run_root: Path = DEFAULT_RUN_ROOT,
+) -> dict[str, Any]:
+    if not isinstance(bulk_subdir, str) or not bulk_subdir or bulk_subdir != bulk_subdir.strip():
+        raise ValueError("invalid_bulk_subdir:empty_or_padded")
+    if "/" in bulk_subdir or "\\" in bulk_subdir or bulk_subdir in {".", ".."}:
+        raise ValueError(f"invalid_bulk_subdir_escape:{bulk_subdir}")
+    rel = Path(bulk_subdir)
+    if rel.is_absolute() or ".." in rel.parts or len(rel.parts) != 1 or rel.name != bulk_subdir:
+        raise ValueError(f"invalid_bulk_subdir_escape:{bulk_subdir}")
+    root_resolved = run_root.resolve()
+    raw_target_dir = root_resolved / bulk_subdir
+    if _is_link_or_reparse(raw_target_dir):
+        raise ValueError(f"invalid_bulk_subdir_escape:{bulk_subdir}")
+    target_dir = raw_target_dir.resolve()
+    if target_dir == root_resolved or not target_dir.is_relative_to(root_resolved) or not target_dir.is_dir():
+        raise ValueError(f"missing_bulk_subdir:{bulk_subdir}")
+
+    max_artifact_bytes = 128 * 1024 * 1024
+
+    def _read_verified_handle(fd: int, fname: str) -> tuple[str, dict[str, Any]]:
+        try:
+            st_before = os.fstat(fd)
+            if not stat.S_ISREG(st_before.st_mode) or st_before.st_size <= 0 or st_before.st_size > max_artifact_bytes:
+                raise ValueError(f"invalid_bulk_artifact_size:{fname}")
+            with os.fdopen(fd, "rb", closefd=True) as fh:
+                fd = -1
+                raw_bytes = fh.read(max_artifact_bytes + 1)
+                st_after = os.fstat(fh.fileno())
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        ident_b = (st_before.st_dev, st_before.st_ino, st_before.st_size, st_before.st_mtime_ns)
+        ident_a = (st_after.st_dev, st_after.st_ino, st_after.st_size, st_after.st_mtime_ns)
+        if len(raw_bytes) > max_artifact_bytes or len(raw_bytes) != st_before.st_size or ident_b != ident_a:
+            raise ValueError(f"bulk_artifact_changed_during_read:{fname}")
+        digest = _sha256_bytes(raw_bytes)
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError(f"invalid_bulk_artifact_json:{fname}")
+        return digest, parsed
+
+    use_dir_fd = hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and (os.open in os.supports_dir_fd)
+    if use_dir_fd:
+        root_fd = os.open(root_resolved, os.O_RDONLY | os.O_DIRECTORY)
+        dir_fd = -1
+        try:
+            try:
+                dir_fd = os.open(bulk_subdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+            except OSError as exc:
+                raise ValueError(f"missing_bulk_subdir:{bulk_subdir}") from exc
+
+            def _read_contained_json(fname: str) -> tuple[Path, str, dict[str, Any]]:
+                try:
+                    file_fd = os.open(
+                        fname,
+                        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+                        dir_fd=dir_fd,
+                    )
+                except OSError as exc:
+                    raise ValueError(f"missing_bulk_artifact:{fname}") from exc
+                digest, parsed = _read_verified_handle(file_fd, fname)
+                return target_dir / fname, digest, parsed
+
+            metrics_path, metrics_sha, bulk_metrics = _read_contained_json("metrics.json")
+            lock_path, lock_sha, bulk_lock = _read_contained_json("locked_methodology.json")
+            sealed_path, sealed_sha, sealed_3127 = _read_contained_json("sealed_export_3127.json")
+        finally:
+            if dir_fd >= 0:
+                os.close(dir_fd)
+            os.close(root_fd)
+    else:
+        st_dir_pin = os.lstat(raw_target_dir)
+        dir_pin_id = (st_dir_pin.st_dev, st_dir_pin.st_ino)
+
+        def _assert_dir_pinned(fname: str) -> None:
+            if _is_link_or_reparse(raw_target_dir):
+                raise ValueError(f"escaped_bulk_artifact:{fname}")
+            st_cur = os.lstat(raw_target_dir)
+            if (st_cur.st_dev, st_cur.st_ino) != dir_pin_id:
+                raise ValueError(f"escaped_bulk_artifact:{fname}")
+
+        def _read_contained_json(fname: str) -> tuple[Path, str, dict[str, Any]]:
+            _assert_dir_pinned(fname)
+            candidate = raw_target_dir / fname
+            if _is_link_or_reparse(candidate):
+                raise ValueError(f"escaped_bulk_artifact:{fname}")
+            try:
+                st_pre = os.lstat(candidate)
+            except OSError as exc:
+                raise ValueError(f"missing_bulk_artifact:{fname}") from exc
+            if not stat.S_ISREG(st_pre.st_mode):
+                raise ValueError(f"missing_bulk_artifact:{fname}")
+            resolved = candidate.resolve()
+            if resolved.parent != target_dir:
+                raise ValueError(f"escaped_bulk_artifact:{fname}")
+            try:
+                file_fd = os.open(candidate, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            except OSError as exc:
+                raise ValueError(f"missing_bulk_artifact:{fname}") from exc
+            try:
+                st_fd = os.fstat(file_fd)
+                if (st_pre.st_dev, st_pre.st_ino) != (st_fd.st_dev, st_fd.st_ino):
+                    raise ValueError(f"escaped_bulk_artifact:{fname}")
+                _assert_dir_pinned(fname)
+                if _is_link_or_reparse(candidate):
+                    raise ValueError(f"escaped_bulk_artifact:{fname}")
+                st_post = os.lstat(candidate)
+                if (st_post.st_dev, st_post.st_ino) != (st_fd.st_dev, st_fd.st_ino):
+                    raise ValueError(f"escaped_bulk_artifact:{fname}")
+            except Exception:
+                os.close(file_fd)
+                raise
+            digest, parsed = _read_verified_handle(file_fd, fname)
+            _assert_dir_pinned(fname)
+            return resolved, digest, parsed
+
+        metrics_path, metrics_sha, bulk_metrics = _read_contained_json("metrics.json")
+        lock_path, lock_sha, bulk_lock = _read_contained_json("locked_methodology.json")
+        sealed_path, sealed_sha, sealed_3127 = _read_contained_json("sealed_export_3127.json")
+
+    if bulk_metrics.get("locked_methodology_sha256") != lock_sha:
+        raise ValueError("bulk_locked_methodology_sha256_mismatch")
+    saved_shas = bulk_lock.get("saved_artifact_sha256s")
+    if not isinstance(saved_shas, dict) or saved_shas.get("sealed_export_3127.json") != sealed_sha:
+        raise ValueError("bulk_sealed_export_sha256_mismatch")
+
+    cov = bulk_metrics.get("coverage")
+    all_3127 = bulk_metrics.get("all_3127_population")
+    rows = sealed_3127.get("rows")
+    pred_avail = cov.get("prediction_available_count") if isinstance(cov, dict) else None
+    denom_scored = all_3127.get("denominator_scored") if isinstance(all_3127, dict) else None
+    if (
+        type(pred_avail) is not int
+        or pred_avail != 3127
+        or type(denom_scored) is not int
+        or denom_scored != 3127
+        or not isinstance(rows, list)
+        or len(rows) != 3127
+    ):
+        raise ValueError("bulk_cohort_size_not_3127")
+
+    gates = bulk_metrics.get("acceptance_gates")
+    if not isinstance(gates, dict) or set(gates.keys()) != REQUIRED_BULK_ACCEPTANCE_GATES:
+        raise ValueError("bulk_acceptance_gates_keys_mismatch")
+    for gate_name in sorted(REQUIRED_BULK_ACCEPTANCE_GATES):
+        val = gates.get(gate_name)
+        if type(val) is not bool or val is not True:
+            raise ValueError(f"bulk_acceptance_gate_failed:{gate_name}")
+
+    return {
+        "bulk_subdir": bulk_subdir,
+        "metrics_path": metrics_path,
+        "lock_path": lock_path,
+        "sealed_path": sealed_path,
+        "metrics_sha256": metrics_sha,
+        "lock_sha256": lock_sha,
+        "sealed_sha256": sealed_sha,
+        "bulk_metrics": bulk_metrics,
+        "sealed_3127": sealed_3127,
+    }
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -501,11 +682,16 @@ def summarize_locked_bulk_3127(sealed: dict[str, Any], bulk_metrics: dict[str, A
     }
 
 
-def run_benchmark(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
+def run_benchmark(
+    out_dir: Path = DEFAULT_OUT_DIR,
+    *,
+    bulk_subdir: str = DEFAULT_BULK_SUBDIR,
+) -> dict[str, Any]:
     before_protected = _snapshot_protected_files()
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-    sealed_3127 = json.loads(SEALED_BULK_3127_PATH.read_text(encoding="utf-8"))
-    bulk_metrics = json.loads(BULK_METRICS_PATH.read_text(encoding="utf-8"))
+    bulk_bundle = resolve_and_validate_bulk_3127_dir(bulk_subdir)
+    sealed_3127 = bulk_bundle["sealed_3127"]
+    bulk_metrics = bulk_bundle["bulk_metrics"]
 
     for fx_name, expected_sha in PINNED_SAFE_FIXTURE_SHA256S.items():
         actual_sha = _sha256_file(REPO / "tests/fixtures" / fx_name)
@@ -515,6 +701,10 @@ def run_benchmark(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
     footprint = compute_footprint_summary(manifest)
     cold_probe = _probe_cold_init_subprocess(runs=3)
     bulk_summary = summarize_locked_bulk_3127(sealed_3127, bulk_metrics)
+    bulk_summary["selected_bulk_subdir"] = bulk_bundle["bulk_subdir"]
+    bulk_summary["bulk_locked_methodology_sha256"] = bulk_bundle["lock_sha256"]
+    bulk_summary["bulk_sealed_export_sha256"] = bulk_bundle["sealed_sha256"]
+    bulk_summary["bulk_metrics_sha256"] = bulk_bundle["metrics_sha256"]
 
     with tempfile.TemporaryDirectory(prefix="malpdf_runtime_eval_") as tmp_str:
         tmp_root = Path(tmp_str)
@@ -777,10 +967,12 @@ def run_benchmark(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
             "inter_op_threads": 1,
         },
         "script_sha256": _sha256_file(Path(__file__).resolve()),
+        "selected_bulk_subdir": bulk_bundle["bulk_subdir"],
         "inputs_sha256": {
             "onnx_manifest": _sha256_file(MANIFEST_PATH),
-            "sealed_export_3127": _sha256_file(SEALED_BULK_3127_PATH),
-            "bulk_metrics_3127": _sha256_file(BULK_METRICS_PATH),
+            "sealed_export_3127": bulk_bundle["sealed_sha256"],
+            "bulk_metrics_3127": bulk_bundle["metrics_sha256"],
+            "bulk_locked_methodology_3127": bulk_bundle["lock_sha256"],
             **{f"fixture_{k}": v for k, v in PINNED_SAFE_FIXTURE_SHA256S.items()},
         },
     }
@@ -841,8 +1033,9 @@ def run_benchmark(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--bulk-subdir", type=str, default=DEFAULT_BULK_SUBDIR)
     args = parser.parse_args()
-    result = run_benchmark(args.out_dir)
+    result = run_benchmark(args.out_dir, bulk_subdir=args.bulk_subdir)
     w68 = result["windows_onnx_68_real_pdfs"]
     cdr = result["cdr_8_real_threats"]
     fp = result["footprint"]

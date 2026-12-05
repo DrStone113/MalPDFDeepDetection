@@ -1971,3 +1971,185 @@ def test_unified_v4_2_maker_checker_adversarial_regressions(
             assert rt.forensic_dossier["conformal_analysis"]["score_source"] == "threat_intel_blocklist"
         finally:
             eng.threat_intel = prev_ti
+
+
+def test_bug048_order_invariant_brand_escalation_and_bounded_uri_allowlist_cache(
+    engines: tuple[MalPDFScannerEngine, ONNXMalPDFScannerEngine],
+) -> None:
+    import malpdf.models.v4_graph_numpy as v4np
+    import malpdf.scanner.ingestion as ing_mod
+    import malpdf.scanner.uri_lexical as ulex_mod
+
+    base_benign = load_real_benign_bytes()
+
+    def _build_link_pdf(n_pages: int, urls: list[str]) -> bytes:
+        with pikepdf.open(io.BytesIO(base_benign)) as pdf, pikepdf.open(io.BytesIO(base_benign)) as donor:
+            while len(pdf.pages) < n_pages:
+                pdf.pages.extend(donor.pages)
+            while len(pdf.pages) > n_pages:
+                del pdf.pages[-1]
+            annots = [
+                pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Annot,
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([72, max(20, 700 - (idx % 20) * 20), 300, max(40, 720 - (idx % 20) * 20)]),
+                        A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String(url)),
+                    )
+                )
+                for idx, url in enumerate(urls)
+            ]
+            pdf.pages[0]["/Annots"] = pikepdf.Array(annots)
+            buf = io.BytesIO()
+            pdf.save(buf)
+            return buf.getvalue()
+
+    def _sem_vec(eng: MalPDFScannerEngine, raw: bytes) -> list[float]:
+        ing = eng.ingestion.ingest(raw)
+        ing["uri_ml_analysis"] = eng.uri_head.score_pdf_uris(ing.get("extracted_uris") or ())
+        sem_np, _ = v4np.extract_semantic_evidence_v4_np(ing)
+        return [float(x) for x in sem_np.reshape(-1)]
+
+    pt_eng = engines[0]
+
+    gov_urls = [
+        "https://www.federalregister.gov/documents/2026/01/01/doc-a",
+        "https://www.federalregister.gov/documents/2026/01/02/doc-b",
+        "https://www.govinfo.gov/content/pkg/FR-2026-01-03/pdf/sample.pdf",
+        "https://comments.public-example.net/docket/123",
+    ]
+    brand_urls = [
+        "https://adobe-community.org/docket/item-1",
+        "https://adobe-community.org/docket/item-2",
+    ]
+    docket_brand_first = _build_link_pdf(2, brand_urls + gov_urls)
+    docket_brand_last = _build_link_pdf(2, gov_urls + brand_urls)
+    sem_first = _sem_vec(pt_eng, docket_brand_first)
+    sem_last = _sem_vec(pt_eng, docket_brand_last)
+    assert sem_first == sem_last
+    assert sem_first[12] == 0.0 and sem_first[13] == 1.0 and sem_first[14] == 0.0
+
+    ing_perm = pt_eng.ingestion.ingest(docket_brand_first)
+    uris_orig = [dict(item) for item in (ing_perm.get("extracted_uris") or ()) if isinstance(item, dict)]
+    brand_idxs = [
+        idx for idx, item in enumerate(uris_orig) if "brand_impersonation_host" in (item.get("reasons") or ())
+    ]
+    assert brand_idxs and len(uris_orig) >= 5
+    non_brand = [item for idx, item in enumerate(uris_orig) if idx not in brand_idxs]
+    brand_items = [uris_orig[idx] for idx in brand_idxs]
+    perm_first_uris = brand_items + non_brand
+    perm_last_uris = non_brand + brand_items
+    assert "brand_impersonation_host" in (perm_first_uris[0].get("reasons") or ())
+    assert "brand_impersonation_host" in (perm_last_uris[-1].get("reasons") or ())
+    ing_pf = {
+        **ing_perm,
+        "extracted_uris": perm_first_uris,
+        "uri_ml_analysis": pt_eng.uri_head.score_pdf_uris(perm_first_uris),
+    }
+    ing_pl = {
+        **ing_perm,
+        "extracted_uris": perm_last_uris,
+        "uri_ml_analysis": pt_eng.uri_head.score_pdf_uris(perm_last_uris),
+    }
+    sem_pf, _ = v4np.extract_semantic_evidence_v4_np(ing_pf)
+    sem_pl, _ = v4np.extract_semantic_evidence_v4_np(ing_pl)
+    assert [float(x) for x in sem_pf.reshape(-1)] == [float(x) for x in sem_pl.reshape(-1)]
+    assert float(sem_pf[0, 12]) == 0.0 and float(sem_pf[0, 13]) == 1.0 and float(sem_pf[0, 14]) == 0.0
+    for raw_docket in (docket_brand_first, docket_brand_last):
+        for eng in engines:
+            res = eng.scan_bytes(raw_docket, explain=False)
+            assert res.verdict == "BENIGN"
+            assert res.forensic_dossier["conformal_analysis"]["conformal_state"] == "CERTIFIED_BENIGN"
+
+    low_auth_2p = _build_link_pdf(
+        2,
+        [
+            "https://rnicrosoftcloud.org/doc",
+            "https://www.federalregister.gov/documents/2026/01/01/single",
+            "https://neutral-a.example/p1",
+            "https://neutral-b.example/p2",
+            "https://neutral-c.example/p3",
+            "https://neutral-d.example/p4",
+        ],
+    )
+    sem_low_auth = _sem_vec(pt_eng, low_auth_2p)
+    assert sem_low_auth[12] == 0.0 and sem_low_auth[13] == 1.0 and sem_low_auth[14] == 1.0
+    for eng in engines:
+        assert eng.scan_bytes(low_auth_2p, explain=False).verdict == "MALICIOUS"
+
+    lure_1p = _build_link_pdf(1, ["https://rnicrosoftcloud.org/doc"])
+    flood_1p = _build_link_pdf(
+        1,
+        [f"https://doi.org/10.1000/ref_{idx}" for idx in range(256)] + ["https://rnicrosoftcloud.org/doc"],
+    )
+    for raw_m in (lure_1p, flood_1p):
+        sem_m = _sem_vec(pt_eng, raw_m)
+        assert sem_m[12] == 0.0 and sem_m[13] == 1.0 and sem_m[14] == 1.0
+        for eng in engines:
+            assert eng.scan_bytes(raw_m, explain=False).verdict == "MALICIOUS"
+
+    lure_3p = _build_link_pdf(3, ["https://rnicrosoftcloud.org/doc"])
+    sem_3p = _sem_vec(pt_eng, lure_3p)
+    assert sem_3p[12] == 0.0 and sem_3p[13] == 1.0 and sem_3p[14] == 0.0
+    for eng in engines:
+        assert eng.scan_bytes(lure_3p, explain=False).verdict == "MALICIOUS"
+
+    long_20p_flood = _build_link_pdf(
+        20,
+        ["https://adobe-community.org/docket/paper"] + [f"https://doi.org/10.1000/pub_{idx}" for idx in range(260)],
+    )
+    ing_20p = pt_eng.ingestion.ingest(long_20p_flood)
+    assert ing_20p["structural_audit"]["uri_extraction_complete"] is False
+    assert any(
+        "brand_impersonation_host" in (item.get("reasons") or ())
+        for item in (ing_20p.get("extracted_uris") or ())
+        if isinstance(item, dict)
+    )
+    ing_20p["non_js_triggers"] = sorted({*ing_20p.get("non_js_triggers", ()), "codec_inspection_limit"})
+    ing_20p["uri_ml_analysis"] = pt_eng.uri_head.score_pdf_uris(ing_20p.get("extracted_uris") or ())
+    sem_20p, _ = v4np.extract_semantic_evidence_v4_np(ing_20p)
+    assert float(sem_20p[0, 12]) == 0.0 and float(sem_20p[0, 13]) == 1.0 and float(sem_20p[0, 14]) == 0.0
+    for eng in engines:
+        assert eng.scan_bytes(long_20p_flood, explain=False).verdict == "BENIGN"
+
+    insp_inc_6p = _build_link_pdf(6, ["https://adobe-community.org/docket/paper"])
+    ing_6p = pt_eng.ingestion.ingest(insp_inc_6p)
+    ing_6p["non_js_triggers"] = sorted({*ing_6p.get("non_js_triggers", ()), "action_inspection_limit"})
+    ing_6p["uri_ml_analysis"] = pt_eng.uri_head.score_pdf_uris(ing_6p.get("extracted_uris") or ())
+    sem_6p, _ = v4np.extract_semantic_evidence_v4_np(ing_6p)
+    assert float(sem_6p[0, 12]) == 0.0 and float(sem_6p[0, 13]) == 1.0 and float(sem_6p[0, 14]) == 1.0
+
+    class _UnhashableURI(str):
+        __hash__ = None  # type: ignore[assignment]
+
+    ulex_mod._is_allowlisted_uri_cached.cache_clear()
+    oversized_uri = "https://doi.org/10.1000/" + ("a" * 2500)
+    assert ulex_mod.is_allowlisted_uri(oversized_uri) is True
+    assert ulex_mod.is_allowlisted_uri(_UnhashableURI("https://doi.org/10.1000/example")) is True
+    assert ulex_mod._is_allowlisted_uri_cached.cache_info().currsize == 0
+
+    cands = [
+        ing_mod._uri_evidence(
+            f"https://csrc.nist.gov/publications/detail/sp/800-53/rev-5/ref-{idx}",
+            f"id_{idx}",
+            f"/Annot[{idx}]",
+            source="annot_uri" if idx < 300 else "flate_text_stream",
+        )
+        for idx in range(600)
+    ]
+    ulex_mod._is_allowlisted_uri_cached.cache_clear()
+    cached_uris: list[dict[str, object]] = []
+    for cand in cands:
+        ing_mod._merge_or_append_uri_evidence(cached_uris, dict(cand) if cand else None)
+    cache_hits = ulex_mod._is_allowlisted_uri_cached.cache_info().hits
+    assert cache_hits > 50_000
+
+    orig_allow_ref = ing_mod.is_allowlisted_uri
+    ing_mod.is_allowlisted_uri = ulex_mod._is_allowlisted_uri_impl
+    try:
+        uncached_uris: list[dict[str, object]] = []
+        for cand in cands:
+            ing_mod._merge_or_append_uri_evidence(uncached_uris, dict(cand) if cand else None)
+    finally:
+        ing_mod.is_allowlisted_uri = orig_allow_ref
+    assert cached_uris == uncached_uris

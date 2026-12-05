@@ -980,14 +980,15 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
         "gotor_remote_unc_target",
     }
     interactive_severe_reason_codes = {
-        "brand_impersonation_host",
         "credential_phishing_endpoint",
         "punycode_homograph",
     }
     interactive_reason_codes = {
         *interactive_severe_reason_codes,
+        "brand_impersonation_host",
         "lexical_phishing_host",
     }
+    has_non_prose_brand_impersonation = False
     for u_item in extracted_uris:
         if not isinstance(u_item, dict):
             continue
@@ -1005,6 +1006,8 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
             non_prose_severe.discard("executable_payload_link")
         else:
             non_prose_severe.update(interactive_severe_reason_codes)
+            if "brand_impersonation_host" in u_reasons:
+                has_non_prose_brand_impersonation = True
         if u_reasons & non_prose_severe:
             severe_uri_corr = True
         if "dangerous_scheme" in u_reasons and not raw_u.lower().startswith("file:"):
@@ -1016,6 +1019,14 @@ def extract_semantic_evidence_v4_np(ingest_data: dict[str, Any]) -> tuple[np.nda
                 interactive_susp = True
             elif "raw_ip_host" in u_reasons and pages_count <= 5:
                 interactive_susp = True
+
+    if has_non_prose_brand_impersonation and (
+        pages_count <= 1
+        or (pages_count == 2 and (total_uris < 5 or auth_cnt * 5 < total_uris))
+        or (not uri_complete and pages_count <= 5)
+        or uri_insp_incomplete
+    ):
+        severe_uri_corr = True
 
     has_launch_tok = ("/Launch" in non_js) or any(r.get("action_type") == "/Launch" for r in records)
     passive_launch = bool(structural_audit.get("verified_passive_companion_launch"))
