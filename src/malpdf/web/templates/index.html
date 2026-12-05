@@ -28,11 +28,11 @@
 
   <!-- TOP APP BAR -->
   <header class="w-full max-w-[2560px] mx-auto px-1.5 sm:px-3 lg:px-5 mb-3.5 sticky top-1.5 z-40">
-    <div class="glass-card rounded-xl px-4 sm:px-5 py-2.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3 min-w-0">
+    <div class="glass-card rounded-2xl px-3 sm:px-4 py-2 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2.5 min-w-0 shrink">
         <div class="relative shrink-0">
           <span class="animate-pulse-ring absolute -inset-1 rounded-xl border border-primary-container/35 pointer-events-none" aria-hidden="true"></span>
-          <div class="relative w-9 h-9 rounded-lg bg-primary-container flex items-center justify-center text-white shadow-sm morphicon">
+          <div class="relative w-9 h-9 rounded-xl bg-primary-container flex items-center justify-center text-white shadow-sm morphicon">
             <morph-icon id="brand-shield-icon" reduced-motion="user" stroke-width="1.8" class="inline-flex items-center justify-center">
               <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3l8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zm-4 9 3 3 5-6"/>
@@ -46,35 +46,35 @@
         </div>
       </div>
 
-      <nav id="primary-tablist" role="tablist" aria-label="Chức năng chính" class="scroller-fade flex items-center overflow-x-auto no-scrollbar max-w-full bg-slate-100/90 border border-slate-200/80 p-1 rounded-lg gap-1 text-xs md:text-sm font-medium order-3 xl:order-2 w-full xl:w-auto justify-start">
-        <button id="tab-scan" aria-current="true" type="button" role="tab" aria-controls="view-scan" data-tab="scan" aria-selected="true" tabindex="0" class="nav-tab-active px-3.5 py-1.5 rounded-md text-on-surface-variant motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+      <nav id="primary-tablist" role="tablist" aria-label="Chức năng chính" class="scroller-fade flex items-center overflow-x-auto no-scrollbar max-w-full min-w-0 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl gap-1 text-xs md:text-sm font-medium order-3 xl:order-2 w-full xl:w-auto justify-start">
+        <button id="tab-scan" aria-current="true" type="button" role="tab" aria-controls="view-scan" data-tab="scan" aria-selected="true" tabindex="0" class="nav-tab-active px-3 py-1.5 rounded-lg text-on-surface-variant motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[18px]" data-icon="find_in_page" aria-hidden="true"></span>
           <span>Quét tệp PDF</span>
         </button>
-        <button id="tab-graph" type="button" role="tab" aria-controls="view-graph" data-tab="graph" aria-selected="false" tabindex="-1" class="px-3.5 py-1.5 rounded-md text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-graph" type="button" role="tab" aria-controls="view-graph" data-tab="graph" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[18px]" data-icon="hub" aria-hidden="true"></span>
           <span>Sơ đồ cấu trúc</span>
         </button>
-        <button id="tab-cdr" type="button" role="tab" aria-controls="view-cdr" data-tab="cdr" aria-selected="false" tabindex="-1" class="px-3.5 py-1.5 rounded-md text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-cdr" type="button" role="tab" aria-controls="view-cdr" data-tab="cdr" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[18px]" data-icon="healing" aria-hidden="true"></span>
           <span>Làm sạch tệp</span>
         </button>
-        <button id="tab-mail" type="button" role="tab" aria-controls="view-mail" data-tab="mail" aria-selected="false" tabindex="-1" class="px-3.5 py-1.5 rounded-md text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-mail" type="button" role="tab" aria-controls="view-mail" data-tab="mail" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[18px]" data-icon="mark_email_read" aria-hidden="true"></span>
           <span>Kiểm tra Email</span>
         </button>
-        <button id="tab-siem" type="button" role="tab" aria-controls="view-siem" data-tab="siem" aria-selected="false" tabindex="-1" class="px-3.5 py-1.5 rounded-md text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-siem" type="button" role="tab" aria-controls="view-siem" data-tab="siem" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[18px]" data-icon="receipt_long" aria-hidden="true"></span>
           <span>Nhật ký &amp; Cách ly</span>
         </button>
       </nav>
 
       <div class="flex items-center gap-2 order-2 xl:order-3 shrink-0">
-        <div class="hidden lg:flex items-center gap-2 text-xs text-on-surface-variant bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200">
-          <span id="telemetry-dot" class="w-2 h-2 rounded-full bg-tertiary animate-pulse"></span>
+        <div class="hidden lg:flex items-center gap-2 text-xs text-on-surface-variant bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200 whitespace-nowrap">
+          <span id="telemetry-dot" class="w-2 h-2 rounded-full bg-tertiary"></span>
           <span id="telemetry-model-info"><span id="telemetry-status-label">Đang kiểm tra máy chủ</span> • <span id="telemetry-latency" class="num text-tertiary font-bold">Đang kết nối</span></span>
         </div>
-        <button type="button" id="btn-theme-toggle" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-on-surface border border-slate-200 transition flex items-center gap-1.5 shrink-0" aria-label="Chuyển sang giao diện tối" title="Chuyển sang giao diện tối">
+        <button type="button" id="btn-theme-toggle" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-on-surface border border-slate-200 transition flex items-center gap-1.5 shrink-0" aria-label="Chuyển sang giao diện tối" title="Chuyển sang giao diện tối">
           <span id="theme-toggle-icon" class="material-symbols-outlined text-[16px]" data-icon="dark_mode" aria-hidden="true"></span>
           <span id="theme-toggle-text" class="hidden sm:inline">Tối</span>
         </button>
@@ -83,7 +83,7 @@
   </header>
 
   <!-- MAIN CONTAINER -->
-  <main id="main-content" tabindex="-1" class="w-full max-w-[2560px] mx-auto px-1.5 sm:px-3 lg:px-5 flex-1">
+  <main id="main-content" tabindex="-1" class="w-full max-w-[2560px] mx-auto px-1.5 sm:px-3 lg:px-5 flex-1 min-w-0">
     <p id="table-sort-status" role="status" class="visually-hidden"></p>
 
     <!-- ========================================== -->
@@ -96,18 +96,16 @@
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
 
           <!-- Dropzone + Document Scanning Stage -->
-          <div id="dropzone"
-
-class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-slate-300 hover:border-primary-container rounded-xl p-4 sm:p-5 text-center transition bg-slate-50/75 cursor-pointer flex items-center justify-center relative overflow-hidden group">
+          <div id="dropzone" class="lg:col-span-8 xl:col-span-9 min-w-0 min-h-[164px] border-2 border-dashed border-slate-300 hover:border-primary-container rounded-2xl p-4 sm:p-5 text-center transition bg-slate-50/75 cursor-pointer flex items-center justify-center relative overflow-hidden group">
             <input type="file" id="file-input" class="hidden" accept=".pdf" multiple />
 
             <!-- Idle Upload Prompt -->
             <div id="dropzone-idle" class="flex flex-col sm:flex-row items-center justify-center gap-4">
-              <div class="w-14 h-14 rounded-xl bg-blue-50 border border-blue-200/70 flex items-center justify-center text-primary-container shrink-0 morphicon animate-float-gentle group-hover:scale-105">
+              <div class="w-14 h-14 rounded-2xl bg-blue-50 border border-blue-200/70 flex items-center justify-center text-primary-container shrink-0 morphicon animate-float-gentle group-hover:scale-105">
                 <span class="material-symbols-outlined text-[30px]" data-icon="upload_file" aria-hidden="true"></span>
               </div>
               <div class="text-center sm:text-left">
-                <p class="font-semibold text-sm sm:text-base text-on-surface">Kéo thả tệp PDF vào đây, hoặc <button id="btn-select-pdf" type="button" class="text-primary-container hover:underline font-bold">chọn tệp từ máy tính</button></p>
+                <p class="font-semibold text-sm sm:text-base text-on-surface">Kéo thả tệp PDF vào đây, hoặc <button id="btn-select-pdf" type="button" class="inline-link-btn text-primary-container hover:underline font-bold">chọn tệp từ máy tính</button></p>
                 <p class="text-xs text-on-surface-variant mt-1">Kiểm tra mã độc, lệnh tự động chạy và nội dung ẩn bên trong tệp PDF. <span id="upload-max-mb-hint" hidden></span></p>
               </div>
             </div>
@@ -163,7 +161,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
                 </div>
               </div>
 
-              <div class="w-full md:w-auto md:min-w-[380px] grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] text-left bg-white/95 px-3.5 py-2.5 rounded-lg border border-slate-200 shrink-0 shadow-xs">
+              <div class="w-full md:w-auto md:min-w-[340px] max-w-full min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] text-left bg-white/95 px-3.5 py-2.5 rounded-xl border border-slate-200 shrink-0 shadow-xs">
                 <div id="scan-step-1" class="flex items-center gap-1.5 text-primary-container font-semibold transition-colors">
                   <span class="material-symbols-outlined text-[15px]" data-icon="progress_activity" aria-hidden="true"></span>
                   <span id="scan-step-1-label" class="truncate">1. Tải tệp lên máy chủ</span>
@@ -178,14 +176,14 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </div>
 
           <!-- Vertical Analysis Queue -->
-          <div class="lg:col-span-4 xl:col-span-3 flex flex-col justify-between gap-2">
-            <div class="rounded-xl p-3.5 bg-slate-50/75 border border-slate-200 flex flex-col gap-2 flex-1">
-              <div class="flex items-center justify-between">
-                <div class="flex items-center gap-1.5">
-                  <span class="material-symbols-outlined text-[18px] text-primary-container" data-icon="history" aria-hidden="true"></span>
-                  <span class="text-xs font-bold text-on-surface">Các tệp vừa kiểm tra</span>
+          <div class="lg:col-span-4 xl:col-span-3 min-w-0 flex flex-col justify-between gap-2">
+            <div class="rounded-2xl p-3.5 bg-slate-50/75 border border-slate-200 flex flex-col gap-2 flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="material-symbols-outlined text-[18px] text-primary-container shrink-0" data-icon="history" aria-hidden="true"></span>
+                  <span class="text-xs font-bold text-on-surface truncate">Các tệp vừa kiểm tra</span>
                 </div>
-                <span id="queue-count-badge" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-primary-container border border-blue-200 num">0 tệp</span>
+                <span id="queue-count-badge" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-primary-container border border-blue-200 num shrink-0">0 tệp</span>
               </div>
               <div id="scan-history-items-vertical" class="flex flex-col gap-1.5 max-h-[145px] overflow-y-auto pr-1">
                 <div class="p-2.5 text-center text-outline text-xs rounded-lg bg-white border border-dashed border-slate-200">
@@ -198,11 +196,59 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
         </div>
       </div>
 
+      <!-- Idle Pipeline Overview (Hidden once a scan result is open or while scanning) -->
+      <section id="scan-pipeline-overview" aria-label="Quy trình kiểm tra và làm sạch PDF" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <article class="neu-overview-card p-5 space-y-3">
+          <div class="flex items-center gap-3">
+            <div class="neu-icon-well w-10 h-10 rounded-xl text-primary-container flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[20px]" data-icon="analytics" aria-hidden="true"></span>
+            </div>
+            <div class="min-w-0">
+              <span class="text-[11px] font-bold text-outline uppercase tracking-wide block">Bước 1 · Phân tích tĩnh</span>
+              <h2 class="text-sm font-bold text-on-surface">Chấm điểm 4 nhánh hợp nhất</h2>
+            </div>
+          </div>
+          <p class="text-xs text-on-surface-variant leading-relaxed">
+            Đọc trực tiếp luồng byte PDF để trích xuất đồ thị đối tượng, đặc trưng thống kê, chuỗi hành động và dấu hiệu JavaScript/XFA mà không mở hay chạy tệp.
+          </p>
+        </article>
+
+        <article class="neu-overview-card p-5 space-y-3">
+          <div class="flex items-center gap-3">
+            <div class="neu-icon-well w-10 h-10 rounded-xl text-primary-container flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[20px]" data-icon="account_tree" aria-hidden="true"></span>
+            </div>
+            <div class="min-w-0">
+              <span class="text-[11px] font-bold text-outline uppercase tracking-wide block">Bước 2 · Giải thích XAI</span>
+              <h2 class="text-sm font-bold text-on-surface">Sơ đồ đối tượng &amp; phép thử gỡ</h2>
+            </div>
+          </div>
+          <p class="text-xs text-on-surface-variant leading-relaxed">
+            Truy vết chuỗi tham chiếu từ <code class="font-mono">/Catalog</code> tới khóa kích hoạt, xem độ ảnh hưởng từng đối tượng và chạy phép thử gỡ trên bản sao độc lập.
+          </p>
+        </article>
+
+        <article class="neu-overview-card p-5 space-y-3">
+          <div class="flex items-center gap-3">
+            <div class="neu-icon-well w-10 h-10 rounded-xl text-tertiary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[20px]" data-icon="healing" aria-hidden="true"></span>
+            </div>
+            <div class="min-w-0">
+              <span class="text-[11px] font-bold text-outline uppercase tracking-wide block">Bước 3 · Làm sạch CDR</span>
+              <h2 class="text-sm font-bold text-on-surface">Phẫu thuật tại chỗ &amp; kiểm tra Email</h2>
+            </div>
+          </div>
+          <p class="text-xs text-on-surface-variant leading-relaxed">
+            Gỡ khóa kích hoạt trực tiếp trên cấu trúc gốc, giữ nguyên số trang và văn bản trích xuất, đối chiếu từng trang ảnh và hỗ trợ lọc tệp đính kèm <code class="font-mono">.eml</code>.
+          </p>
+        </article>
+      </section>
+
       <!-- Live Scan & XAI Results Panel -->
       <div id="results-panel" class="hidden space-y-4">
 
         <!-- Status Notification Ribbon -->
-        <div id="status-ribbon" class="glass-card rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 border-l-4 reveal-stagger-1">
+        <div id="status-ribbon" class="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 neu-tone-neutral reveal-stagger-1">
           <div class="flex items-start sm:items-center gap-3 min-w-0 w-full sm:w-auto sm:flex-1">
             <span id="status-icon" data-icon="info" aria-hidden="true" class="material-symbols-outlined text-[28px] shrink-0 mt-0.5 sm:mt-0"></span>
             <div class="min-w-0 flex-1">
@@ -231,9 +277,9 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </div>
         </div>
 
-        <!-- Divided 4-Column Executive Metric Strip -->
-        <div class="glass-card rounded-xl overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 reveal-stagger-2">
-          <div class="p-4 sm:p-5 flex flex-col justify-between">
+        <!-- Soft UI 4-Column Executive Metric Strip -->
+        <div class="neu-kpi-strip grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 reveal-stagger-2">
+          <div class="neu-kpi-cell p-4 sm:p-5 flex flex-col justify-between">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-semibold text-outline">Kết quả phân loại</span>
             </div>
@@ -246,7 +292,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             </div>
           </div>
 
-          <div class="p-4 sm:p-5 flex flex-col justify-between">
+          <div class="neu-kpi-cell p-4 sm:p-5 flex flex-col justify-between">
             <span id="card-score-label" class="text-xs font-semibold text-outline">Điểm dùng để kết luận</span>
             <div class="my-2 flex items-baseline gap-2">
               <span id="card-prob" class="text-3xl font-extrabold font-mono num">--%</span>
@@ -258,7 +304,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             <span id="card-model-score" class="mt-2 text-xs text-on-surface-variant" hidden></span>
           </div>
 
-          <div class="p-4 sm:p-5 flex flex-col justify-between">
+          <div class="neu-kpi-cell p-4 sm:p-5 flex flex-col justify-between">
             <div class="flex items-center justify-between">
               <span class="text-xs font-semibold text-outline">Độ phổ biến</span>
               <span id="ood-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
@@ -272,7 +318,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             </div>
           </div>
 
-          <div class="p-4 sm:p-5 flex flex-col justify-between">
+          <div class="neu-kpi-cell p-4 sm:p-5 flex flex-col justify-between">
             <span class="text-xs font-semibold text-outline">Thông tin tệp &amp; tốc độ</span>
             <div class="my-2 flex items-baseline gap-2">
               <span id="card-latency" class="text-2xl font-bold text-primary-container font-mono num">-- ms</span>
@@ -289,7 +335,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
 
           <!-- LEFT WORKBENCH COLUMN -->
-          <div class="xl:col-span-7 space-y-4">
+          <div class="xl:col-span-7 min-w-0 space-y-4">
 
             <!-- Threat Taxonomy Card -->
             <div id="taxonomy-intel-card" class="glass-card rounded-xl p-5 space-y-4 reveal-stagger-3">
@@ -473,7 +519,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </div>
 
           <!-- RIGHT WORKBENCH COLUMN: AI Explainer & Q&A -->
-          <div class="xl:col-span-5 xl:sticky xl:top-20 reveal-stagger-4">
+          <div class="xl:col-span-5 xl:sticky xl:top-20 xl:self-start min-w-0 reveal-stagger-4">
             <div id="card-ai-explainer" class="glass-card rounded-xl p-5 flex flex-col gap-4">
 
               <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
@@ -656,7 +702,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
 
         <!-- Left Column: Interactive Graph Canvas -->
-        <div class="lg:col-span-8 flex flex-col gap-4">
+        <div class="lg:col-span-8 min-w-0 flex flex-col gap-4">
           <div class="glass-card rounded-xl p-3.5 sm:p-5 flex flex-col">
 
             <div class="mb-2.5">
@@ -684,7 +730,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             </div>
 
             <!-- Legend Chips Bar -->
-            <div class="flex sm:flex-wrap items-center gap-1.5 sm:gap-2 mb-2.5 text-xs overflow-x-auto no-scrollbar">
+            <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-2.5 text-xs">
               <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-blue-800 border border-blue-200 font-semibold whitespace-nowrap shrink-0">
                 <span class="w-2.5 h-2.5 rounded-full bg-blue-600"></span>Khung gốc PDF (/Catalog)
               </span>
@@ -826,7 +872,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
         </div>
 
         <!-- Right Column: Node Inspector & Test Removal -->
-        <div class="lg:col-span-4 lg:sticky lg:top-20 flex flex-col gap-4">
+        <div class="lg:col-span-4 lg:sticky lg:top-20 lg:self-start min-w-0 flex flex-col gap-4">
           <div class="glass-card rounded-xl p-5 flex flex-col gap-4">
 
             <div class="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -898,7 +944,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
                 Chấm điểm lại sau khi thử gỡ đối tượng trên bản sao PDF hoặc tạm ẩn nút đó trong đầu vào mô hình.
               </p>
 
-              <button type="button" id="btn-ablate-node" class="w-full py-2.5 px-4 rounded-lg text-xs font-bold bg-primary-container text-white hover:bg-primary shadow-sm transition flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed">
+              <button type="button" id="btn-ablate-node" aria-disabled="true" title="Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử" class="is-unready w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-primary-container text-white hover:bg-primary shadow-sm transition flex items-center justify-center gap-2 active:scale-95">
                 <span class="material-symbols-outlined text-[16px]" id="ablate-icon" data-icon="content_cut" aria-hidden="true"></span>
                 <span id="ablate-text">Chạy phép thử</span>
               </button>
@@ -965,18 +1011,18 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2.5">
+        <div class="flex flex-wrap items-center gap-2.5 min-w-0">
           <input type="file" id="cdr-file-input" class="hidden" accept=".pdf" />
-          <button type="button" id="btn-select-cdr" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition flex items-center gap-1.5 active:scale-95">
+          <button type="button" id="btn-select-cdr" class="px-4 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition flex items-center gap-1.5 active:scale-95">
             <span class="material-symbols-outlined text-[17px]" data-icon="upload_file" aria-hidden="true"></span>
             <span>Chọn tệp PDF khác</span>
           </button>
           <label for="cdr-mode-select" class="visually-hidden">Chế độ làm sạch</label>
-          <select id="cdr-mode-select" class="px-3 py-2 rounded-lg text-xs font-semibold bg-white text-on-surface border border-slate-200">
+          <select id="cdr-mode-select" class="px-3 py-2 rounded-xl text-xs font-semibold bg-white text-on-surface border border-slate-200 max-w-full">
             <option value="full" selected>Làm sạch chuẩn (Full CDR)</option>
             <option value="minimal_cut">Cắt tối thiểu đối chứng (CF-CDR)</option>
           </select>
-          <button type="button" id="btn-execute-disarm" class="px-4 py-2 rounded-lg text-xs font-bold bg-primary-container hover:bg-primary text-white shadow-sm transition flex items-center gap-2 active:scale-95">
+          <button type="button" id="btn-execute-disarm" aria-disabled="true" title="Hãy tải tệp PDF lên trước khi làm sạch tệp" class="is-unready px-4 py-2 rounded-xl text-xs font-bold bg-primary-container hover:bg-primary text-white shadow-sm transition flex items-center gap-2 active:scale-95">
             <span class="material-symbols-outlined text-[17px]" id="cdr-disarm-icon" data-icon="healing" aria-hidden="true"></span>
             <span id="btn-disarm-text">Làm sạch tệp PDF ngay</span>
           </button>
@@ -986,10 +1032,10 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
       <!-- Widescreen CDR Split Workbench -->
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
 
-        <div class="xl:col-span-5 space-y-5">
+        <div class="xl:col-span-5 min-w-0 space-y-5">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <!-- BEFORE -->
-            <div id="card-cdr-before" class="glass-card rounded-xl p-4 sm:p-5 border-l-4 border-slate-300 flex flex-col justify-between">
+            <div id="card-cdr-before" class="glass-card rounded-2xl p-4 sm:p-5 neu-tone-neutral flex flex-col justify-between">
               <div>
                 <div class="flex items-center justify-between gap-2 mb-3">
                   <span class="text-xs font-bold text-outline">TỆP GỐC</span>
@@ -1021,7 +1067,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             </div>
 
             <!-- AFTER -->
-            <div id="card-cdr-after" class="glass-card rounded-xl p-4 sm:p-5 border-l-4 border-slate-300 flex flex-col justify-between">
+            <div id="card-cdr-after" class="glass-card rounded-2xl p-4 sm:p-5 neu-tone-neutral flex flex-col justify-between">
               <div>
                 <div class="flex items-center justify-between gap-2 mb-3">
                   <span class="text-xs font-bold text-on-surface-variant">BẢN ĐÃ LÀM SẠCH</span>
@@ -1126,102 +1172,104 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
         </div>
 
         <!-- RIGHT CDR COLUMN: Visual Comparison -->
-        <div class="xl:col-span-7 xl:sticky xl:top-20 glass-card rounded-xl p-5 space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div class="flex items-center gap-2">
-                <span class="material-symbols-outlined text-primary-container text-[20px]" data-icon="compare" aria-hidden="true"></span>
-                <h3 class="font-bold text-base text-on-surface">So sánh trang tài liệu trước và sau khi làm sạch</h3>
-              </div>
-              <p class="text-xs text-on-surface-variant mt-1">Đối chiếu từng trang kết xuất để kiểm tra chữ viết, phông chữ và hình ảnh sau khi xử lý.</p>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2.5">
-              <div class="flex items-center bg-slate-100 border border-slate-200 p-1 rounded-lg gap-1 text-xs font-medium">
-                <button type="button" id="diff-mode-side" class="px-3 py-1 rounded-md bg-primary-container text-white font-bold transition shadow-xs flex items-center gap-1 active:scale-95">
-                  <span class="material-symbols-outlined text-[15px]" data-icon="view_column" aria-hidden="true"></span>
-                  <span>Xem song song</span>
-                </button>
-                <button type="button" id="diff-mode-slider" class="px-3 py-1 rounded-md text-on-surface-variant hover:text-on-surface transition font-semibold flex items-center gap-1 active:scale-95">
-                  <span class="material-symbols-outlined text-[15px]" data-icon="vertical_split" aria-hidden="true"></span>
-                  <span>Kéo thanh trượt</span>
-                </button>
+        <div class="xl:col-span-7 xl:sticky xl:top-20 xl:self-start min-w-0">
+          <div class="glass-card rounded-2xl p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="material-symbols-outlined text-primary-container text-[20px] shrink-0" data-icon="compare" aria-hidden="true"></span>
+                  <h3 class="font-bold text-base text-on-surface">So sánh trang tài liệu trước và sau khi làm sạch</h3>
+                </div>
+                <p class="text-xs text-on-surface-variant mt-1">Đối chiếu từng trang kết xuất để kiểm tra chữ viết, phông chữ và hình ảnh sau khi xử lý.</p>
               </div>
 
-              <div class="flex items-center gap-1.5 text-xs bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
-                <button id="btn-diff-prev" type="button" class="px-2 py-1 rounded-md bg-white hover:bg-slate-50 border border-slate-200 transition text-on-surface font-semibold">◀ Trước</button>
-                <span id="diff-page-indicator" class="px-2 font-bold text-on-surface num">Trang 1 / 1</span>
-                <button id="btn-diff-next" type="button" class="px-2 py-1 rounded-md bg-white hover:bg-slate-50 border border-slate-200 transition text-on-surface font-semibold">Sau ▶</button>
-              </div>
-            </div>
-          </div>
+              <div class="flex flex-wrap items-center gap-2.5 max-w-full">
+                <div class="flex items-center bg-slate-100 border border-slate-200 p-1 rounded-xl gap-1 text-xs font-medium">
+                  <button type="button" id="diff-mode-side" class="px-3 py-1 rounded-lg bg-primary-container text-white font-bold transition shadow-xs flex items-center gap-1 active:scale-95">
+                    <span class="material-symbols-outlined text-[15px]" data-icon="view_column" aria-hidden="true"></span>
+                    <span>Xem song song</span>
+                  </button>
+                  <button type="button" id="diff-mode-slider" class="px-3 py-1 rounded-lg text-on-surface-variant hover:text-on-surface transition font-semibold flex items-center gap-1 active:scale-95">
+                    <span class="material-symbols-outlined text-[15px]" data-icon="vertical_split" aria-hidden="true"></span>
+                    <span>Kéo thanh trượt</span>
+                  </button>
+                </div>
 
-          <p id="diff-status" role="status" class="hidden mb-2 text-xs text-on-surface-variant"></p>
-          <button id="diff-retry" type="button" class="hidden mb-2 rounded-md bg-slate-100 px-3 py-1 text-xs font-semibold">Tải lại ảnh xem trước</button>
-          <!-- 1. Side-by-Side Container -->
-          <div id="diff-side-by-side-view" class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-            <div class="glass-recessed rounded-xl p-3 flex flex-col items-center gap-2">
-              <div class="w-full flex items-center justify-between text-xs font-bold text-on-surface-variant px-1">
-                <span class="flex items-center gap-1"><span class="material-symbols-outlined text-[16px] text-slate-500" data-icon="description" aria-hidden="true"></span> Tệp gốc</span>
-                <span class="text-[10px] text-outline">Trước khi xử lý</span>
-              </div>
-              <div class="w-full aspect-[3/4] max-h-[640px] xl:max-h-[720px] bg-white rounded-lg border border-slate-200 flex items-center justify-center overflow-hidden p-2">
-                <img id="diff-orig-img" src="" alt="Trang gốc" class="max-h-full max-w-full object-contain hidden rounded" />
-                <div id="diff-orig-placeholder" class="text-center text-outline text-xs p-6">
-                  <span class="material-symbols-outlined text-[32px] block mb-1 text-outline/50" data-icon="picture_as_pdf" aria-hidden="true"></span>
-                  <span>Chưa chọn tệp PDF để xem trước trang gốc.</span>
+                <div class="flex items-center gap-1.5 text-xs bg-slate-100 px-2.5 py-1 rounded-xl border border-slate-200">
+                  <button id="btn-diff-prev" type="button" class="px-2 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 transition text-on-surface font-semibold">◀ Trước</button>
+                  <span id="diff-page-indicator" class="px-2 font-bold text-on-surface num">Trang 1 / 1</span>
+                  <button id="btn-diff-next" type="button" class="px-2 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 transition text-on-surface font-semibold">Sau ▶</button>
                 </div>
               </div>
             </div>
 
-            <div class="glass-recessed rounded-xl p-3 flex flex-col items-center gap-2">
-              <div class="w-full flex items-center justify-between text-xs font-bold text-tertiary px-1">
-                <span class="flex items-center gap-1"><span class="material-symbols-outlined text-[16px]" data-icon="check_circle" aria-hidden="true"></span> Sau khi làm sạch</span>
-                <span class="text-[10px] text-tertiary font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">Bản đã xử lý</span>
-              </div>
-              <div class="w-full aspect-[3/4] max-h-[640px] xl:max-h-[720px] bg-white rounded-lg border border-slate-200 flex items-center justify-center overflow-hidden p-2 relative">
-                <img id="diff-clean-img" src="" alt="Trang sau khi làm sạch" class="max-h-full max-w-full object-contain hidden rounded" />
-                <div id="diff-clean-placeholder" class="text-center text-outline text-xs p-6">
-                  <span class="material-symbols-outlined text-[32px] block mb-1 text-outline/50" data-icon="verified" aria-hidden="true"></span>
-                  <span>Bấm "Làm sạch tệp PDF ngay" để xem trang tài liệu sau khi xử lý.</span>
+            <p id="diff-status" role="status" class="hidden mb-2 text-xs text-on-surface-variant"></p>
+            <button id="diff-retry" type="button" class="hidden mb-2 rounded-md bg-slate-100 px-3 py-1 text-xs font-semibold">Tải lại ảnh xem trước</button>
+            <!-- 1. Side-by-Side Container -->
+            <div id="diff-side-by-side-view" class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+              <div class="glass-recessed rounded-xl p-3 flex flex-col items-center gap-2 min-w-0">
+                <div class="w-full flex items-center justify-between text-xs font-bold text-on-surface-variant px-1">
+                  <span class="flex items-center gap-1"><span class="material-symbols-outlined text-[16px] text-slate-500" data-icon="description" aria-hidden="true"></span> Tệp gốc</span>
+                  <span class="text-[10px] text-outline">Trước khi xử lý</span>
                 </div>
-                <!-- CDR Disarm Scan Laser Sweep Overlay -->
-                <div id="cdr-disarm-scan-overlay" class="hidden absolute inset-0 bg-white/90 backdrop-blur-xs z-20 flex flex-col items-center justify-center gap-2.5 p-4 overflow-hidden">
-                  <div class="scan-laser-line"></div>
-                  <span class="material-symbols-outlined text-[28px] text-primary-container animate-pulse" data-icon="cleaning_services" aria-hidden="true"></span>
-                  <span class="text-xs font-bold text-on-surface">Đang làm sạch cấu trúc PDF...</span>
+                <div class="pdf-paper-stage w-full aspect-[3/4] max-h-[640px] xl:max-h-[720px] rounded-lg flex items-center justify-center overflow-hidden p-2">
+                  <img id="diff-orig-img" alt="Trang gốc" class="max-h-full max-w-full object-contain hidden rounded" />
+                  <div id="diff-orig-placeholder" class="text-center text-outline text-xs p-6">
+                    <span class="material-symbols-outlined text-[32px] block mb-1 text-outline/50" data-icon="picture_as_pdf" aria-hidden="true"></span>
+                    <span>Chưa chọn tệp PDF để xem trước trang gốc.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="glass-recessed rounded-xl p-3 flex flex-col items-center gap-2 min-w-0">
+                <div class="w-full flex items-center justify-between text-xs font-bold text-tertiary px-1">
+                  <span class="flex items-center gap-1"><span class="material-symbols-outlined text-[16px]" data-icon="check_circle" aria-hidden="true"></span> Sau khi làm sạch</span>
+                  <span class="text-[10px] text-tertiary font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">Bản đã xử lý</span>
+                </div>
+                <div class="pdf-paper-stage w-full aspect-[3/4] max-h-[640px] xl:max-h-[720px] rounded-lg flex items-center justify-center overflow-hidden p-2 relative">
+                  <img id="diff-clean-img" alt="Trang sau khi làm sạch" class="max-h-full max-w-full object-contain hidden rounded" />
+                  <div id="diff-clean-placeholder" class="text-center text-outline text-xs p-6">
+                    <span class="material-symbols-outlined text-[32px] block mb-1 text-outline/50" data-icon="verified" aria-hidden="true"></span>
+                    <span>Bấm "Làm sạch tệp PDF ngay" để xem trang tài liệu sau khi xử lý.</span>
+                  </div>
+                  <!-- CDR Disarm Scan Laser Sweep Overlay -->
+                  <div id="cdr-disarm-scan-overlay" class="hidden absolute inset-0 bg-white/90 z-20 flex flex-col items-center justify-center gap-2.5 p-4 overflow-hidden">
+                    <div class="scan-laser-line"></div>
+                    <span class="material-symbols-outlined text-[28px] text-primary-container animate-pulse" data-icon="cleaning_services" aria-hidden="true"></span>
+                    <span class="text-xs font-bold text-on-surface">Đang làm sạch cấu trúc PDF...</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <!-- 2. Interactive Split-Screen Slider View -->
-          <div id="diff-split-slider-view" class="hidden pt-1">
-            <div id="diff-split-box" class="diff-split-container rounded-xl aspect-[3/4] max-h-[680px] xl:max-h-[740px] w-full max-w-2xl bg-white mx-auto shadow-md border border-slate-200 flex items-center justify-center relative overflow-hidden cursor-ew-resize select-none">
-              <img id="diff-split-orig-img" src="" alt="Tệp gốc" class="absolute inset-0 w-full h-full object-contain select-none pointer-events-none p-2" />
+            <!-- 2. Interactive Split-Screen Slider View -->
+            <div id="diff-split-slider-view" class="hidden pt-1">
+              <div id="diff-split-box" class="diff-split-container pdf-paper-stage rounded-xl aspect-[3/4] max-h-[680px] xl:max-h-[740px] w-full max-w-2xl mx-auto shadow-md flex items-center justify-center relative overflow-hidden cursor-ew-resize select-none">
+                <img id="diff-split-orig-img" alt="Tệp gốc" class="absolute inset-0 w-full h-full object-contain select-none pointer-events-none p-2" />
 
-              <div id="diff-split-clean-wrap" class="absolute inset-0 w-full h-full overflow-hidden pointer-events-none">
-                <img id="diff-split-clean-img" src="" alt="Tệp đã làm sạch" class="absolute inset-0 w-full h-full object-contain select-none pointer-events-none p-2" />
+                <div id="diff-split-clean-wrap" class="absolute inset-0 w-full h-full overflow-hidden pointer-events-none">
+                  <img id="diff-split-clean-img" alt="Tệp đã làm sạch" class="absolute inset-0 w-full h-full object-contain select-none pointer-events-none p-2" />
+                </div>
+
+                <div id="diff-split-handle" class="diff-split-handle" tabindex="0" role="slider" aria-label="Vị trí so sánh ảnh trước và sau" aria-valuemin="2" aria-valuemax="98" aria-valuenow="50">
+                  <div class="diff-split-pill">◀▶</div>
+                </div>
+
+                <div id="diff-split-placeholder" class="absolute inset-0 bg-white/95 flex flex-col items-center justify-center text-center p-6 text-outline text-xs z-20">
+                  <span class="material-symbols-outlined text-[36px] text-primary-container mb-2" data-icon="vertical_split" aria-hidden="true"></span>
+                  <p class="font-bold text-on-surface text-sm">Kéo thanh trượt để so sánh trước &amp; sau</p>
+                  <p class="mt-1">Bấm "Làm sạch tệp PDF ngay" để mở chế độ kéo so sánh trực tiếp trên trang.</p>
+                </div>
+
+                <span class="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-slate-800/90 text-white text-[10px] font-bold shadow-sm flex items-center gap-1 pointer-events-none z-10">
+                  <span class="material-symbols-outlined text-[13px]" data-icon="description" aria-hidden="true"></span> Bản gốc
+                </span>
+                <span class="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-tertiary/90 text-white text-[10px] font-bold shadow-sm flex items-center gap-1 pointer-events-none z-10">
+                  <span class="material-symbols-outlined text-[13px]" data-icon="check_circle" aria-hidden="true"></span> Đã làm sạch
+                </span>
               </div>
-
-              <div id="diff-split-handle" class="diff-split-handle" tabindex="0" role="slider" aria-label="Vị trí so sánh ảnh trước và sau" aria-valuemin="2" aria-valuemax="98" aria-valuenow="50">
-                <div class="diff-split-pill">◀▶</div>
-              </div>
-
-              <div id="diff-split-placeholder" class="absolute inset-0 bg-white/95 flex flex-col items-center justify-center text-center p-6 text-outline text-xs z-20">
-                <span class="material-symbols-outlined text-[36px] text-primary-container mb-2" data-icon="vertical_split" aria-hidden="true"></span>
-                <p class="font-bold text-on-surface text-sm">Kéo thanh trượt để so sánh trước &amp; sau</p>
-                <p class="mt-1">Bấm "Làm sạch tệp PDF ngay" để mở chế độ kéo so sánh trực tiếp trên trang.</p>
-              </div>
-
-              <span class="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-slate-800/90 text-white text-[10px] font-bold shadow-sm flex items-center gap-1 pointer-events-none z-10">
-                <span class="material-symbols-outlined text-[13px]" data-icon="description" aria-hidden="true"></span> Bản gốc
-              </span>
-              <span class="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-tertiary/90 text-white text-[10px] font-bold shadow-sm flex items-center gap-1 pointer-events-none z-10">
-                <span class="material-symbols-outlined text-[13px]" data-icon="check_circle" aria-hidden="true"></span> Đã làm sạch
-              </span>
+              <p class="text-[11px] text-center text-outline mt-2 italic">Kéo thanh trượt ◀▶ qua lại để đối chiếu nội dung trang trước và sau khi làm sạch.</p>
             </div>
-            <p class="text-[11px] text-center text-outline mt-2 italic">Kéo thanh trượt ◀▶ qua lại để đối chiếu nội dung trang trước và sau khi làm sạch.</p>
           </div>
         </div>
 
@@ -1248,17 +1296,17 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
             <input type="file" id="mail-tab-file-input" class="hidden" accept=".eml,.pdf" />
-            <button type="button" id="btn-select-mail" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition flex items-center gap-1.5 active:scale-95">
+            <button type="button" id="btn-select-mail" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition flex items-center gap-1.5 active:scale-95">
               <span class="material-symbols-outlined text-[17px] text-primary-container" data-icon="upload_file" aria-hidden="true"></span>
               <span>Tải tệp .eml / .pdf lên kiểm tra</span>
             </button>
-            <button type="button" id="btn-inspect-active-job-mail" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-primary-container hover:bg-primary text-white shadow-xs transition flex items-center gap-1.5 active:scale-95">
+            <button type="button" id="btn-inspect-active-job-mail" aria-disabled="true" title="Hãy tải tệp PDF lên trước khi kiểm tra qua Email" class="is-unready px-3.5 py-2 rounded-xl text-xs font-bold bg-primary-container hover:bg-primary text-white shadow-xs transition flex items-center gap-1.5 active:scale-95">
               <span class="material-symbols-outlined text-[17px]" id="mail-active-job-icon" data-icon="forward_to_inbox" aria-hidden="true"></span>
               <span id="mail-active-job-text">Kiểm tra qua Email với PDF đang mở</span>
             </button>
-            <button type="button" id="btn-refresh-mail" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-on-surface border border-slate-200 transition flex items-center gap-1.5 active:scale-95">
+            <button type="button" id="btn-refresh-mail" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-on-surface border border-slate-200 transition flex items-center gap-1.5 active:scale-95">
               <div class="w-4 h-4 border-2 border-primary-container border-t-transparent rounded-full animate-spin" id="mail-spinner" hidden></div>
               <span class="material-symbols-outlined text-[16px]" data-icon="refresh" aria-hidden="true"></span>
               <span>Làm mới</span>
@@ -1267,7 +1315,7 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
         </div>
 
         <!-- Latest Email Inspection Banner Inside Tab 4 -->
-        <div id="mail-tab-result-card" class="hidden glass-card rounded-xl p-4 space-y-3 border-l-4 border-primary-container bg-blue-50/40">
+        <div id="mail-tab-result-card" class="hidden neu-well rounded-2xl p-4 space-y-3 neu-tone-primary">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-bold text-primary-container flex items-center gap-1.5">
               <span class="material-symbols-outlined text-[16px]" data-icon="verified" aria-hidden="true"></span>
@@ -1289,20 +1337,20 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
           </div>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-4 rounded-xl border border-slate-200 bg-white divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-center text-xs overflow-hidden">
-          <div class="p-4">
+        <div class="neu-kpi-strip neu-kpi-strip--inset grid-cols-2 sm:grid-cols-4 text-center text-xs">
+          <div class="neu-kpi-cell p-3.5 sm:p-4">
             <span class="text-outline text-[11px] block">Tổng số Email đã kiểm tra</span>
             <span class="text-xl font-bold text-on-surface font-mono num block mt-1" id="mail-total">0</span>
           </div>
-          <div class="p-4">
+          <div class="neu-kpi-cell p-3.5 sm:p-4">
             <span class="text-error text-[11px] font-semibold block">Email có PDF vượt ngưỡng hoặc khóa mật khẩu</span>
             <span class="text-xl font-bold text-error font-mono num block mt-1" id="mail-quarantined">0</span>
           </div>
-          <div class="p-4">
+          <div class="neu-kpi-cell p-3.5 sm:p-4">
             <span class="text-tertiary text-[11px] font-semibold block">Email không bị giữ hoặc cách ly</span>
             <span class="text-xl font-bold text-tertiary font-mono num block mt-1" id="mail-passed">0</span>
           </div>
-          <div class="p-4">
+          <div class="neu-kpi-cell p-3.5 sm:p-4">
             <span class="text-primary-container text-[11px] font-semibold block">Thời gian xử lý trung bình</span>
             <span class="text-xl font-bold text-primary-container font-mono num block mt-1" id="mail-avg-latency">-- ms</span>
           </div>
@@ -1354,38 +1402,38 @@ class="lg:col-span-8 xl:col-span-9 min-h-[164px] border-2 border-dashed border-s
             </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <div id="siem-tablist" role="tablist" aria-label="Nhật ký và khu cách ly" class="scroller-fade overflow-x-auto flex items-center gap-1 bg-slate-100 border border-slate-200 p-1 rounded-lg">
-              <button id="subtab-siem-feed" type="button" role="tab" aria-controls="container-siem-table" data-tab="feed" aria-selected="true" tabindex="0" class="px-3.5 py-1.5 rounded-md text-xs font-bold bg-white text-primary-container shadow-xs border border-slate-200 transition">Nhật ký hoạt động</button>
-              <button id="subtab-siem-vault" type="button" role="tab" aria-controls="container-quarantine-table" data-tab="vault" aria-selected="false" tabindex="-1" class="px-3.5 py-1.5 rounded-md text-xs font-bold text-on-surface-variant hover:text-on-surface transition">Tệp đang cách ly</button>
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <div id="siem-tablist" role="tablist" aria-label="Nhật ký và khu cách ly" class="scroller-fade overflow-x-auto max-w-full flex items-center gap-1 bg-slate-100 border border-slate-200 p-1 rounded-xl">
+              <button id="subtab-siem-feed" type="button" role="tab" aria-controls="container-siem-table" data-tab="feed" aria-selected="true" tabindex="0" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-white text-primary-container shadow-xs border border-slate-200 transition">Nhật ký hoạt động</button>
+              <button id="subtab-siem-vault" type="button" role="tab" aria-controls="container-quarantine-table" data-tab="vault" aria-selected="false" tabindex="-1" class="px-3.5 py-1.5 rounded-lg text-xs font-bold text-on-surface-variant hover:text-on-surface transition">Tệp đang cách ly</button>
             </div>
-            <button type="button" id="btn-refresh-siem" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition flex items-center gap-1 active:scale-95">
+            <button type="button" id="btn-refresh-siem" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition flex items-center gap-1 active:scale-95">
               <span class="material-symbols-outlined text-[15px]" data-icon="refresh" aria-hidden="true"></span>
               <span>Làm mới</span>
             </button>
-            <button type="button" id="btn-export-siem" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary-container hover:bg-primary text-white shadow-xs transition flex items-center gap-1.5 active:scale-95">
+            <button type="button" id="btn-export-siem" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-primary-container hover:bg-primary text-white shadow-xs transition flex items-center gap-1.5 active:scale-95">
               <span class="material-symbols-outlined text-[15px]" data-icon="download" aria-hidden="true"></span>
               <span>Tải nhật ký (.json)</span>
             </button>
           </div>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-4 rounded-xl border border-slate-200 bg-white divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-center text-xs overflow-hidden">
-          <div class="p-3.5">
+        <div class="neu-kpi-strip neu-kpi-strip--inset grid-cols-2 sm:grid-cols-4 text-center text-xs">
+          <div class="neu-kpi-cell p-3.5">
             <span class="text-outline text-[11px] block">Tổng số hoạt động</span>
             <span class="text-xl font-bold text-on-surface font-mono num block mt-1" id="siem-total-events">0</span>
           </div>
-          <div class="p-3.5">
+          <div class="neu-kpi-cell p-3.5">
             <span class="text-error text-[11px] font-semibold block">Lần vượt ngưỡng cảnh báo</span>
             <span class="text-xl font-bold text-error font-mono num block mt-1" id="siem-threats-flagged">0</span>
           </div>
-          <div class="p-3.5">
+          <div class="neu-kpi-cell p-3.5">
             <span class="text-tertiary text-[11px] font-semibold block">Tệp đã làm sạch</span>
             <span class="text-xl font-bold text-tertiary font-mono num block mt-1" id="siem-files-disarmed">0</span>
           </div>
-          <div class="p-3.5">
+          <div class="neu-kpi-cell p-3.5">
             <span class="text-slate-600 text-[11px] font-semibold block">Thời gian xử lý trung bình</span>
-            <span class="text-xl font-bold text-slate-700 font-mono num block mt-1" id="siem-avg-lat">Chưa đo</span>
+            <span class="text-xl font-bold text-slate-700 num block mt-1" id="siem-avg-lat">Chưa đo</span>
           </div>
         </div>
 

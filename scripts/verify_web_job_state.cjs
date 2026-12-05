@@ -33,7 +33,37 @@ async function scan(page, name) {
     assert.match(styles.headers()["content-type"], /text\/css/);
     assert.equal((await page.request.get(origin + "/api/scans")).headers()["cache-control"], "no-store");
     assert.equal(await page.locator('script[src*="vis-network"], script[src*="marked"]').count(), 0);
+    assert.equal(await page.locator("#scan-pipeline-overview").isVisible(), true);
+    const idlePosts = [];
+    const recordIdlePost = (req) => {
+      if (req.method() === "POST") idlePosts.push(new URL(req.url()).pathname);
+    };
+    page.on("request", recordIdlePost);
+    for (const [tabSel, btnSel] of [
+      ["#tab-cdr", "#btn-execute-disarm"],
+      ["#tab-mail", "#btn-inspect-active-job-mail"],
+      ["#tab-graph", "#btn-ablate-node"],
+    ]) {
+      await page.locator(tabSel).click();
+      const btn = page.locator(btnSel);
+      await btn.waitFor({ state: "visible" });
+      assert.equal(await btn.getAttribute("aria-disabled"), "true");
+      assert.equal(await btn.evaluate((el) => el.disabled), false);
+      await btn.focus();
+      await page.keyboard.press("Enter");
+      await btn.click({ force: true });
+    }
+    assert.deepEqual(idlePosts, []);
+    assert.ok((await page.locator("#toast-container > div").count()) >= 3);
+    assert.equal(
+      (await page.locator("#mail-active-job-text").textContent()).trim(),
+      "Kiểm tra qua Email với PDF đang mở",
+    );
+    page.off("request", recordIdlePost);
+    await page.locator("#tab-scan").click();
+    await page.locator("#dropzone").waitFor({ state: "visible" });
     const first = await scan(page, "A.pdf");
+    assert.equal(await page.locator("#scan-pipeline-overview").isHidden(), true);
     assert.match(
       await page.locator("#status-headline").innerText(),
       /^(Chưa phát hiện dấu hiệu độc hại|Cần lưu ý trước khi mở tệp|Có dấu hiệu đáng ngờ|Có cảnh báo mã độc)$/,

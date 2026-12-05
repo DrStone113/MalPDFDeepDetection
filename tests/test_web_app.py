@@ -6,6 +6,7 @@ from email.mime.text import MIMEText
 import gzip
 from hashlib import sha256
 import importlib
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pymupdf as fitz
@@ -491,3 +492,39 @@ def test_scan_conformal_analysis_and_disarm_modes() -> None:
     assert len(download.content) > 0.8 * len(threat)
     pages, content = _extract_pdf_text(download.content)
     assert content and (pages, content) == _extract_pdf_text(threat)
+
+
+def test_soft_ui_tokens_pipeline_overview_and_unified_copy() -> None:
+    bundle = _combined_frontend_text()
+    template = (Path(__file__).resolve().parents[1] / "src/malpdf/web/templates/index.html").read_text(encoding="utf-8")
+    theme = (Path(__file__).resolve().parents[1] / "src/malpdf/web/static/dashboard-theme.css").read_text(
+        encoding="utf-8"
+    )
+    app_js = (Path(__file__).resolve().parents[1] / "src/malpdf/web/static/dashboard-app.js").read_text(
+        encoding="utf-8"
+    )
+    tailwind_cfg = (Path(__file__).resolve().parents[1] / "src/malpdf/web/tailwind.config.cjs").read_text(
+        encoding="utf-8"
+    )
+
+    for token in (
+        "--neu-raised:",
+        "--neu-inset:",
+        "scrollbar-gutter: stable;",
+        "view-transition-name: app-header;",
+        "anchor-name: --active-primary-tab;",
+        "@media (forced-colors: active)",
+        "@media (pointer: coarse)",
+    ):
+        assert token in theme
+
+    assert 'id="scan-pipeline-overview"' in template
+    assert "syncWorkbenchState" in app_js
+    assert "border-l-4" not in template
+    assert "border-l-4" not in app_js
+    assert "Kiểm tra qua Email với PDF đang mở" in template
+    assert "Kiểm tra qua Email với PDF đang mở" in app_js
+    assert "Kiểm thử Email với tệp PDF hiện tại" not in bundle
+    assert 'id="siem-avg-lat">Chưa đo</span>' in template
+    assert 'font-mono num block mt-1" id="siem-avg-lat"' not in template
+    assert "dashboard-*.js" in tailwind_cfg

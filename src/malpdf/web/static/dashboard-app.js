@@ -128,8 +128,56 @@ function hydrateInitialMorphIcons() {
   }
 }
 
+const MAIL_ACTIVE_JOB_LABEL = "Kiểm tra qua Email với PDF đang mở";
+const PRIMARY_TAB_ORDER = ["scan", "graph", "cdr", "mail", "siem"];
+let redrawAmbientCanvas = null;
+
 const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
 const systemDarkScheme = window.matchMedia("(prefers-color-scheme: dark)");
+
+function hasStagedScanJob() {
+  return Boolean(appState.currentScanResult?.scan_id);
+}
+
+function setUnreadyActionState(button, ready, titleWhenUnready) {
+  if (!button) return;
+  const unready = !ready && !button.disabled;
+  button.classList.toggle("is-unready", unready);
+  if (unready) {
+    button.setAttribute("aria-disabled", "true");
+    if (titleWhenUnready) button.title = titleWhenUnready;
+  } else {
+    button.removeAttribute("aria-disabled");
+    if (titleWhenUnready && button.title === titleWhenUnready) button.removeAttribute("title");
+  }
+}
+
+function syncWorkbenchState({ scanning = false } = {}) {
+  const hasJob = hasStagedScanJob();
+  const overview = document.getElementById("scan-pipeline-overview");
+  const resultsPanel = document.getElementById("results-panel");
+  if (overview) overview.classList.toggle("hidden", hasJob || scanning);
+  if (resultsPanel) resultsPanel.classList.toggle("hidden", !hasJob);
+  setUnreadyActionState(
+    document.getElementById("btn-execute-disarm"),
+    hasJob,
+    "Hãy tải tệp PDF lên trước khi làm sạch tệp",
+  );
+  setUnreadyActionState(
+    document.getElementById("btn-inspect-active-job-mail"),
+    hasJob,
+    "Hãy tải tệp PDF lên trước khi kiểm tra qua Email",
+  );
+  if (graphModule?.syncGraphNodeReadiness) {
+    graphModule.syncGraphNodeReadiness();
+  } else {
+    setUnreadyActionState(
+      document.getElementById("btn-ablate-node"),
+      Boolean(appState.selectedGraphNode),
+      "Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử",
+    );
+  }
+}
 
 function isDarkScheme() {
   return colorSchemeMeta.content === "dark" || (colorSchemeMeta.content === "light dark" && systemDarkScheme.matches);
@@ -144,6 +192,7 @@ function updateThemeToggle() {
   document.getElementById("theme-toggle-text").textContent = isDark ? "Sáng" : "Tối";
   button.setAttribute("aria-label", label);
   button.title = label;
+  redrawAmbientCanvas?.();
 }
 
 function syncThemeMetaFromStorage() {
@@ -189,46 +238,53 @@ function initAmbientCyberCanvas() {
 
   const nodes = [];
   const count = Math.min(46, Math.max(24, Math.floor((w * h) / 36000)));
-  const colors = [{ rgb: "0, 113, 227" }, { rgb: "71, 85, 105" }, { rgb: "14, 165, 233" }];
+  const lightPalette = ["0, 82, 168", "71, 85, 105", "2, 132, 199"];
+  const darkPalette = ["142, 197, 255", "148, 163, 184", "56, 189, 248"];
 
   for (let i = 0; i < count; i++) {
-    const col = colors[i % colors.length];
     nodes.push({
       rx: Math.random(),
       ry: Math.random(),
       vx: (Math.random() - 0.5) * 0.00018,
       vy: (Math.random() - 0.5) * 0.00018,
       radius: Math.random() * 2.2 + 1.6,
-      rgb: col.rgb,
-      baseAlpha: Math.random() * 0.22 + 0.16,
+      colorIdx: i % 3,
+      baseAlpha: Math.random() * 0.18 + 0.12,
       phase: Math.random() * Math.PI * 2,
     });
   }
 
-  function renderCyberNetwork(ts) {
+  function renderCyberNetwork(ts, advance = true) {
     ctx.clearRect(0, 0, w, h);
+    const dark = isDarkScheme();
+    const palette = dark ? darkPalette : lightPalette;
+    const edgeRgb = dark ? "148, 163, 184" : "100, 116, 139";
+    const packetRgb = dark ? "142, 197, 255" : "0, 82, 168";
     const timeSec = (ts || 0) * 0.001;
     const maxDist = 210;
 
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
-      n.rx += n.vx;
-      n.ry += n.vy;
-      if (n.rx < 0.02 || n.rx > 0.98) n.vx *= -1;
-      if (n.ry < 0.02 || n.ry > 0.98) n.vy *= -1;
+      if (advance) {
+        n.rx += n.vx;
+        n.ry += n.vy;
+        if (n.rx < 0.02 || n.rx > 0.98) n.vx *= -1;
+        if (n.ry < 0.02 || n.ry > 0.98) n.vy *= -1;
+      }
 
+      const rgb = palette[n.colorIdx];
       const nx = n.rx * w;
       const ny = n.ry * h;
       const pulse = 0.85 + 0.15 * Math.sin(timeSec * 1.6 + n.phase);
 
       ctx.beginPath();
       ctx.arc(nx, ny, n.radius * 2.6, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(${n.rgb}, ${n.baseAlpha * 0.18 * pulse})`;
+      ctx.fillStyle = `rgba(${rgb}, ${n.baseAlpha * 0.16 * pulse})`;
       ctx.fill();
 
       ctx.beginPath();
       ctx.arc(nx, ny, n.radius, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(${n.rgb}, ${n.baseAlpha * pulse})`;
+      ctx.fillStyle = `rgba(${rgb}, ${n.baseAlpha * pulse})`;
       ctx.fill();
 
       for (let j = i + 1; j < nodes.length; j++) {
@@ -237,11 +293,11 @@ function initAmbientCyberCanvas() {
         const my = m.ry * h;
         const d = Math.hypot(nx - mx, ny - my);
         if (d < maxDist) {
-          const alpha = (1 - d / maxDist) * 0.14;
+          const alpha = (1 - d / maxDist) * (dark ? 0.14 : 0.11);
           ctx.beginPath();
           ctx.moveTo(nx, ny);
           ctx.lineTo(mx, my);
-          ctx.strokeStyle = `rgba(100, 116, 139, ${alpha})`;
+          ctx.strokeStyle = `rgba(${edgeRgb}, ${alpha})`;
           ctx.lineWidth = 1.0;
           ctx.stroke();
 
@@ -251,7 +307,7 @@ function initAmbientCyberCanvas() {
             const py = ny + (my - ny) * t;
             ctx.beginPath();
             ctx.arc(px, py, 1.7, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(0, 113, 227, ${alpha * 1.8})`;
+            ctx.fillStyle = `rgba(${packetRgb}, ${alpha * 1.6})`;
             ctx.fill();
           }
         }
@@ -267,7 +323,7 @@ function initAmbientCyberCanvas() {
       resizeTimer = setTimeout(() => {
         w = canvas.width = window.innerWidth;
         h = canvas.height = window.innerHeight;
-        if (!document.hidden && reducedMotion.matches) renderCyberNetwork(0);
+        if (!document.hidden && reducedMotion.matches) renderCyberNetwork(0, false);
       }, 120);
     },
     { passive: true },
@@ -276,7 +332,7 @@ function initAmbientCyberCanvas() {
   function renderFrame(ts) {
     rafId = 0;
     if (document.hidden || reducedMotion.matches) return;
-    renderCyberNetwork(ts);
+    renderCyberNetwork(ts, true);
     rafId = requestAnimationFrame(renderFrame);
   }
 
@@ -284,11 +340,15 @@ function initAmbientCyberCanvas() {
     if (document.hidden || reducedMotion.matches) {
       if (rafId) cancelAnimationFrame(rafId);
       rafId = 0;
-      if (!document.hidden) renderCyberNetwork(0);
+      if (!document.hidden) renderCyberNetwork(0, false);
     } else if (!rafId) {
       rafId = requestAnimationFrame(renderFrame);
     }
   }
+
+  redrawAmbientCanvas = () => {
+    if (!document.hidden) renderCyberNetwork(0, false);
+  };
 
   document.addEventListener("visibilitychange", syncAnimation);
   reducedMotion.addEventListener("change", syncAnimation);
@@ -474,8 +534,9 @@ async function handleFileSelect(file) {
   cancelActiveChat();
   appState.currentScanResult = null;
   appState.currentCDRAudit = null;
+  appState.selectedGraphNode = null;
   syncBrandShieldTone("caution");
-  document.getElementById("results-panel").classList.add("hidden");
+  syncWorkbenchState({ scanning: true });
   resetCDRAfterCard(file.name);
   clearVisualDiff();
 
@@ -701,6 +762,7 @@ async function handleFileSelect(file) {
       if (idleBox) idleBox.classList.remove("hidden");
       if (restoreUploadFocus) document.getElementById("btn-select-pdf")?.focus({ preventScroll: true });
       if (step1Label) step1Label.textContent = "1. Tải tệp lên máy chủ";
+      syncWorkbenchState({ scanning: false });
     }
   }
 }
@@ -1047,14 +1109,14 @@ function renderScanResult(data, cdrAudit = null) {
   appState.ablatedGraphNodeIds.clear();
   const resetAblBtn = document.getElementById("btn-reset-ablation");
   if (resetAblBtn) resetAblBtn.classList.add("hidden");
-  document.getElementById("results-panel").classList.remove("hidden");
+  syncWorkbenchState({ scanning: false });
 
   const topLat = document.getElementById("telemetry-latency");
   const topDot = document.getElementById("telemetry-dot");
   const topLabel = document.getElementById("telemetry-status-label");
   if (topDot)
     topDot.className = data.prediction_available
-      ? "w-2 h-2 rounded-full bg-tertiary animate-pulse"
+      ? "w-2 h-2 rounded-full bg-tertiary"
       : "w-2 h-2 rounded-full bg-amber-500";
   if (topLabel) topLabel.textContent = data.prediction_available ? "Đã kiểm tra tệp" : "Chỉ kiểm tra được một phần";
   const latVal = Number.isFinite(data.latency_ms) ? data.latency_ms : data.inference_latency_ms;
@@ -1069,12 +1131,12 @@ function renderScanResult(data, cdrAudit = null) {
   const subtext = document.getElementById("status-subtext");
   const assessment = scanAssessment(data);
   const styles = {
-    danger: ["border-error bg-red-50/40", "text-error", "security_update_warning"],
-    caution: ["border-amber-500 bg-amber-50/40", "text-amber-900", "info"],
-    clear: ["border-tertiary bg-emerald-50/40", "text-tertiary", "verified"],
+    danger: ["neu-tone-danger", "text-error", "security_update_warning"],
+    caution: ["neu-tone-caution", "text-amber-900", "info"],
+    clear: ["neu-tone-clear", "text-tertiary", "verified"],
   };
   const [surfaceClass, textClass, iconName] = styles[assessment.tone];
-  ribbon.className = `glass-card rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 border-l-4 ${surfaceClass} reveal-stagger-1`;
+  ribbon.className = `glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 ${surfaceClass} reveal-stagger-1`;
   setIcon(icon, iconName);
   syncBrandShieldTone(assessment.tone);
   icon.className = `material-symbols-outlined text-[28px] ${textClass} shrink-0 mt-0.5 sm:mt-0`;
@@ -1332,8 +1394,9 @@ async function deleteScanJob(event, scanId) {
       cancelActiveChat();
       appState.currentScanResult = null;
       appState.currentCDRAudit = null;
+      appState.selectedGraphNode = null;
       syncBrandShieldTone("caution");
-      document.getElementById("results-panel").classList.add("hidden");
+      syncWorkbenchState({ scanning: false });
       resetCDRAfterCard();
       clearVisualDiff();
       if (appState.activeTab !== "scan") switchTab("scan");
@@ -1693,10 +1756,10 @@ function updateCDRBeforeCard(data, assessment) {
   const badgeBefore = document.getElementById("badge-cdr-before");
 
   beforeCard.className = isMal
-    ? "glass-card rounded-xl p-4 sm:p-5 border-l-4 border-error flex flex-col justify-between"
+    ? "glass-card rounded-2xl p-4 sm:p-5 neu-tone-danger flex flex-col justify-between"
     : needsReview
-      ? "glass-card rounded-xl p-4 sm:p-5 border-l-4 border-amber-400 flex flex-col justify-between"
-      : "glass-card rounded-xl p-4 sm:p-5 border-l-4 border-tertiary flex flex-col justify-between";
+      ? "glass-card rounded-2xl p-4 sm:p-5 neu-tone-caution flex flex-col justify-between"
+      : "glass-card rounded-2xl p-4 sm:p-5 neu-tone-clear flex flex-col justify-between";
   badgeBefore.textContent = isMal ? "CÓ CẢNH BÁO" : needsReview ? "CẦN XEM XÉT" : "ĐÃ KIỂM TRA";
   badgeBefore.className = isMal
     ? "px-2.5 py-0.5 rounded-md text-[10px] font-bold bg-red-50 text-error border border-red-200"
@@ -1747,7 +1810,7 @@ function resetCDRAfterCard(fileName = "document.pdf") {
   setCDRPending(false);
   const cardAfter = document.getElementById("card-cdr-after");
   if (cardAfter)
-    cardAfter.className = "glass-card rounded-xl p-4 sm:p-5 border-l-4 border-slate-300 flex flex-col justify-between";
+    cardAfter.className = "glass-card rounded-2xl p-4 sm:p-5 neu-tone-neutral flex flex-col justify-between";
   const badgeAfter = document.getElementById("badge-cdr-after");
   if (badgeAfter) {
     badgeAfter.textContent = "CHƯA LÀM SẠCH";
@@ -1810,10 +1873,10 @@ function applyCDRAuditToUI(audit) {
   const cardAfter = document.getElementById("card-cdr-after");
   if (cardAfter) {
     cardAfter.className = postMal
-      ? "glass-card rounded-xl p-4 sm:p-5 border-l-4 border-error flex flex-col justify-between"
+      ? "glass-card rounded-2xl p-4 sm:p-5 neu-tone-danger flex flex-col justify-between"
       : postBenign
-        ? "glass-card rounded-xl p-4 sm:p-5 border-l-4 border-tertiary flex flex-col justify-between"
-        : "glass-card rounded-xl p-4 sm:p-5 border-l-4 border-amber-400 flex flex-col justify-between";
+        ? "glass-card rounded-2xl p-4 sm:p-5 neu-tone-clear flex flex-col justify-between"
+        : "glass-card rounded-2xl p-4 sm:p-5 neu-tone-caution flex flex-col justify-between";
   }
   const badgeAfter = document.getElementById("badge-cdr-after");
   if (badgeAfter) {
@@ -1916,6 +1979,7 @@ function setCDRPending(pending) {
     : completed
       ? "Đã làm sạch tệp"
       : "Làm sạch tệp PDF ngay";
+  setUnreadyActionState(button, hasStagedScanJob(), "Hãy tải tệp PDF lên trước khi làm sạch tệp");
 }
 
 async function readCDRStatus(scanId) {
@@ -1944,11 +2008,11 @@ function confirmsCDRAttempt(audit, attempt) {
 }
 
 async function executeLiveCDR() {
-  const scanId = appState.currentScanResult?.scan_id;
-  if (!scanId) {
+  if (!hasStagedScanJob()) {
     showToast("Hãy tải tệp PDF lên trước khi làm sạch tệp.", "warning");
     return;
   }
+  const scanId = appState.currentScanResult.scan_id;
   const cdrMode = selectedCDRMode();
   if (appState.disarmingScans.has(scanId)) return;
   if (!appState.unconfirmedCDR.has(scanId) && hasCompletedCDRMode(scanId, cdrMode)) return;
@@ -2143,8 +2207,7 @@ async function loadMailGatewayHistory() {
       const cell = row.insertCell();
       cell.colSpan = 7;
       cell.className = "p-5 text-center text-outline text-xs";
-      cell.textContent =
-        'Chưa có email nào được kiểm tra trong phiên này. Hãy bấm nút "Tải tệp .eml / .pdf lên kiểm tra" hoặc "Kiểm thử Email với tệp PDF hiện tại" ở góc trên.';
+      cell.textContent = `Chưa có email nào được kiểm tra trong phiên này. Hãy bấm nút "Tải tệp .eml / .pdf lên kiểm tra" hoặc "${MAIL_ACTIVE_JOB_LABEL}" ở góc trên.`;
     }
   } catch (error) {
     showToast("Không đọc được lịch sử kiểm tra email: " + error.message, "error");
@@ -2161,9 +2224,10 @@ async function fetchSiemLogs() {
     document.getElementById("siem-total-events").textContent = data.stats.total_events;
     document.getElementById("siem-threats-flagged").textContent = data.stats.threats_flagged;
     document.getElementById("siem-files-disarmed").textContent = data.stats.files_disarmed;
-    document.getElementById("siem-avg-lat").textContent = Number.isFinite(data.stats.avg_latency_ms)
-      ? data.stats.avg_latency_ms.toFixed(1) + " ms"
-      : "Chưa đo";
+    const avgLatEl = document.getElementById("siem-avg-lat");
+    const hasAvgLat = Number.isFinite(data.stats.avg_latency_ms);
+    avgLatEl.textContent = hasAvgLat ? data.stats.avg_latency_ms.toFixed(1) + " ms" : "Chưa đo";
+    avgLatEl.classList.toggle("font-mono", hasAvgLat);
 
     const tbody = document.getElementById("siem-stream-body");
     tbody.replaceChildren();
@@ -2458,6 +2522,11 @@ async function handleEMLUpload(file) {
 }
 
 async function inspectActiveJobViaMailGateway() {
+  if (!hasStagedScanJob()) {
+    showToast("Hãy tải tệp PDF lên trước khi kiểm tra qua Email.", "warning");
+    return;
+  }
+  const scanId = appState.currentScanResult.scan_id;
   const icon = document.getElementById("mail-active-job-icon");
   const text = document.getElementById("mail-active-job-text");
   const btn = document.getElementById("btn-inspect-active-job-mail");
@@ -2466,15 +2535,19 @@ async function inspectActiveJobViaMailGateway() {
     icon.classList.add("animate-spin");
   }
   if (text) text.textContent = "Đang đóng gói & quét qua Cổng Email...";
-  if (btn) btn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    btn.classList.remove("is-unready");
+    btn.removeAttribute("aria-disabled");
+  }
   try {
-    const scanId = appState.currentScanResult?.scan_id || appState.currentCDRAudit?.scan_id;
-    const url = scanId ? `/api/gateway/inspect-job/${scanId}` : "/api/gateway/inspect-job";
+    const url = `/api/gateway/inspect-job/${scanId}`;
     const res = await fetch(url, { method: "POST" });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(
-        _formatApiErrorVi(res.status, err.detail) || "Hãy tải một tệp PDF lên trước khi kiểm thử Cổng Email",
+        _formatApiErrorVi(res.status, err.detail) || "Hãy tải một tệp PDF lên trước khi kiểm tra qua Email",
       );
     }
     const data = await res.json();
@@ -2483,14 +2556,18 @@ async function inspectActiveJobViaMailGateway() {
     const outcome = mailOutcome(data);
     showToast(outcome.label, outcome.tone);
   } catch (err) {
-    showToast("Không thể kiểm thử Cổng Email: " + err.message, "warning");
+    showToast("Không thể kiểm tra qua Email: " + err.message, "warning");
   } finally {
     if (icon) {
       setIcon(icon, "forward_to_inbox");
       icon.classList.remove("animate-spin");
     }
-    if (text) text.textContent = "Kiểm thử Email với tệp PDF hiện tại";
-    if (btn) btn.disabled = false;
+    if (text) text.textContent = MAIL_ACTIVE_JOB_LABEL;
+    if (btn) {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+    }
+    syncWorkbenchState();
   }
 }
 
@@ -2626,6 +2703,9 @@ async function switchTab(tab, { updateUrl = true, transition = true, fromTabButt
       if (item === button) item.setAttribute("aria-current", "true");
       else item.removeAttribute("aria-current");
     }
+    if (typeof button.scrollIntoView === "function") {
+      button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
     if (updateUrl) {
       const url = new URL(location.href);
       if (tab === "scan") url.searchParams.delete("tab");
@@ -2635,11 +2715,28 @@ async function switchTab(tab, { updateUrl = true, transition = true, fromTabButt
     if (restoreFocus) button.focus({ preventScroll: true });
   };
   if (previous !== tab && transition && document.startViewTransition && !prefersReducedMotion()) {
+    const prevIdx = PRIMARY_TAB_ORDER.indexOf(previous);
+    const nextIdx = PRIMARY_TAB_ORDER.indexOf(tab);
+    if (prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx) {
+      document.documentElement.dataset.vtDir = nextIdx > prevIdx ? "forward" : "backward";
+    } else {
+      delete document.documentElement.dataset.vtDir;
+    }
     const viewTransition = document.startViewTransition(apply);
     tabTransition = viewTransition;
+    const clearVtDir = () => {
+      if (tabTransition === undefined || tabTransition === viewTransition) {
+        delete document.documentElement.dataset.vtDir;
+      }
+    };
+    viewTransition.finished?.then(clearVtDir, clearVtDir);
     await viewTransition.updateCallbackDone;
     if (tabTransition === viewTransition) tabTransition = undefined;
-  } else apply();
+    if (!viewTransition.finished) delete document.documentElement.dataset.vtDir;
+  } else {
+    delete document.documentElement.dataset.vtDir;
+    apply();
+  }
   if (request !== tabRequest) return;
   if (tab === "graph") await showCurrentGraph();
   if (tab === "cdr") loadVisualDiff(appState.currentDiffPage || 0);
@@ -2912,6 +3009,7 @@ function initDashboard() {
   const params = new URL(location.href).searchParams;
   setDiffViewMode(params.get("diff") === "slider" ? "slider" : "side", false);
   switchTab(params.get("tab") || "scan", { updateUrl: false, transition: false });
+  syncWorkbenchState({ scanning: false });
   loadHealthTelemetry();
   fetchScanHistory();
   initAmbientCyberCanvas();

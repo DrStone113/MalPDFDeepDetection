@@ -19,6 +19,25 @@ let currentMappedGraphNodes = [];
 let currentVisibleEdges = [];
 let graphAnimFrameId = null;
 
+function hasSelectedGraphNode() {
+  return Boolean(appState.selectedGraphNode);
+}
+
+export function syncGraphNodeReadiness() {
+  const btn = document.getElementById("btn-ablate-node");
+  if (!btn) return;
+  const ready = hasSelectedGraphNode();
+  const unready = !ready && !btn.disabled;
+  btn.classList.toggle("is-unready", unready);
+  if (unready) {
+    btn.setAttribute("aria-disabled", "true");
+    btn.title = "Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử";
+  } else {
+    btn.removeAttribute("aria-disabled");
+    if (btn.title === "Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử") btn.removeAttribute("title");
+  }
+}
+
 export function _createTechnicalNodeSvgUri(nodeKind, badgeText = "") {
   const safeBadge = String(badgeText || "")
     .replace(/[<>&"']/g, "")
@@ -424,6 +443,7 @@ export function wireGraphControls() {
     else _startGraphCanvasAnimation();
   });
   _syncGraphControlsUI();
+  syncGraphNodeReadiness();
 }
 
 function _syncGraphControlsUI() {
@@ -983,11 +1003,15 @@ export function initDAGGraph(data) {
   } else if (nodesArray.length > 0) {
     selectNodeForInspection(nodesArray[0]);
     network.selectNodes([nodesArray[0].id]);
+  } else {
+    appState.selectedGraphNode = null;
+    syncGraphNodeReadiness();
   }
 }
 
 export function selectNodeForInspection(nodeObj, preserveAblationBox = false) {
   appState.selectedGraphNode = nodeObj;
+  syncGraphNodeReadiness();
   const meta = nodeObj.rawMeta || nodeObj || {};
   const desc = nodeObj.desc || _describeGraphNodeVi(meta);
 
@@ -1114,7 +1138,7 @@ export function resetGraphAblationState() {
 }
 
 export async function executeNodeAblation(mode = "surgical") {
-  if (!appState.selectedGraphNode) {
+  if (!hasSelectedGraphNode()) {
     showToast("Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử.", "warning");
     return;
   }
@@ -1131,6 +1155,9 @@ export async function executeNodeAblation(mode = "surgical") {
   icon.classList.add("animate-spin");
   text.textContent = "Đang chạy phép thử…";
   btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
+  btn.classList.remove("is-unready");
+  btn.removeAttribute("aria-disabled");
 
   const formData = new FormData();
   formData.append("node_id", appState.selectedGraphNode.id);
@@ -1214,6 +1241,8 @@ export async function executeNodeAblation(mode = "surgical") {
         ? "Thử gỡ trên bản sao"
         : "Thử che đặc trưng trong mô hình";
     btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+    syncGraphNodeReadiness();
   }
 }
 

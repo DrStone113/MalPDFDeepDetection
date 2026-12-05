@@ -1,5 +1,6 @@
 module.exports = {
       darkMode: "class",
+      content: ["./src/malpdf/web/templates/index.html", "./src/malpdf/web/static/dashboard-*.js"],
       theme: {
         extend: {
           colors: {
