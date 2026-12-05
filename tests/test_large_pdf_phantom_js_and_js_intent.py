@@ -100,6 +100,7 @@ def test_70mb_88page_objstm_high_entropy_phantom_js_is_certified_benign(
         js_sem = res.forensic_dossier["js_semantics"]
         assert "javascript_body_unavailable" not in js_sem["unverified_reasons"]
         assert js_sem["js_code_verdict"] == "no_javascript"
+        assert res.forensic_dossier["evasion_unpack_audit"]["recovered_hidden_triggers"] == []
         assert res.threat_taxonomy["detected_count"] == 0
         assert res.threat_taxonomy["model_flagged_count"] == 0
         assert res.threat_taxonomy["threat_label"] == "Clean.PDF.Verified"

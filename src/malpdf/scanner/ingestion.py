@@ -1526,7 +1526,7 @@ def _recover_hidden_evasion_tokens(
                         continue
                     audit["objstm_streams_unpacked"] += 1
                     audit["objstm_decoded_bytes"] += len(body)
-                    obj_hits, obj_ok, obj_evasion, _ = _scan_syntax_hex_escaped_triggers(
+                    obj_hits, obj_ok, obj_evasion, obj_syntax_bytes = _scan_syntax_hex_escaped_triggers(
                         body, expected_streams=0, allow_streams=False
                     )
                     escaped_triggers.update(obj_hits)
@@ -1538,9 +1538,13 @@ def _recover_hidden_evasion_tokens(
                     already = _scan_scanner_raw_tokens(b"") if pdf.is_encrypted else _scan_scanner_raw_tokens(raw_obj)
                     body_norm, decoded = normalize_pdf_hex_names(body)
                     objstm_decoded_names += decoded
-                    unpacked = _scan_scanner_raw_tokens(body_norm)
+                    if obj_ok and not obj_evasion and _has_strict_balanced_objstm_delimiters(body):
+                        syntax_norm, _ = normalize_pdf_hex_names(obj_syntax_bytes)
+                        unpacked = _count_exact_syntax_tokens(syntax_norm)
+                    else:
+                        unpacked = _scan_scanner_raw_tokens(body_norm)
                     for key in _RECOVERABLE_TOKENS:
-                        unpacked_delta[key] += max(0, unpacked[key] - already[key])
+                        unpacked_delta[key] += max(0, unpacked.get(key, 0) - already[key])
     except pikepdf.PasswordError:
         locked_pdf = True
         audit["password_locked_detected"] = True
@@ -2518,6 +2522,14 @@ def _count_exact_syntax_tokens(syntax_bytes: bytes) -> dict[str, int]:
                 exact["Launch"] += 1
             elif tok_bytes in (b"/EmbeddedFile", b"/EmbeddedFiles"):
                 exact["EmbeddedFile"] += 1
+            elif tok_bytes in (b"/JBIG2Decode", b"/JB2"):
+                exact["JBIG2Decode"] += 1
+            elif tok_bytes == b"/RichMedia":
+                exact["RichMedia"] += 1
+            elif tok_bytes == b"/Encrypt":
+                exact["Encrypt"] += 1
+            elif tok_bytes == b"/ObjStm":
+                exact["ObjStm"] += 1
         else:
             i += 1
     return dict(exact)
@@ -2719,7 +2731,6 @@ def _stream_interior_tokens(
     rem_budget = max(byte_limit * 2, 256 * 1024 * 1024)
     objstm_budget = DecodeBudget(_OBJSTM_BUDGET_BYTES)
     objstm_ok = (evasion_unpack_audit or {}).get("objstm_unpack_complete", True) is True
-    delta_applied = bool((evasion_unpack_audit or {}).get("objstm_unpacked_delta_applied", False))
     for stream in streams:
         if not 0 <= int(stream.get("/Length") or 0) <= max_stream:
             return {}
@@ -2747,17 +2758,10 @@ def _stream_interior_tokens(
                     )
                     if obj_ok and not obj_evasion:
                         already = _scan_scanner_raw_tokens(raw)
-                        body_norm, _ = normalize_pdf_hex_names(body)
-                        unpacked_raw = _scan_scanner_raw_tokens(body_norm)
                         syntax_norm, _ = normalize_pdf_hex_names(obj_syntax_bytes)
                         exact_names = _count_exact_syntax_tokens(syntax_norm)
                         for token in _AUDITED_STREAM_TOKENS:
-                            contrib = (
-                                max(already[token], unpacked_raw[token])
-                                if (delta_applied and token in _RECOVERABLE_TOKENS)
-                                else already[token]
-                            )
-                            collision = max(0, contrib - exact_names.get(token, 0))
+                            collision = max(0, already[token] - exact_names.get(token, 0))
                             if collision > 0 and raw_tokens.get(token, 0):
                                 counts[token] = min(raw_tokens[token], counts.get(token, 0) + collision)
             if stream.get("/Type") == pikepdf.Name.Metadata or raw[:128].lstrip(b" \t\r\n\xef\xbb\xbf").startswith(
