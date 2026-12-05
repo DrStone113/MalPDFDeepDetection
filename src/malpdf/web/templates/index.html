@@ -5,7 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MalPDF DeepDetection | Kiểm tra an toàn và làm sạch tệp PDF</title>
 
-  <meta name="color-scheme" content="light dark" />
+  <meta name="color-scheme" content="light" />
+  <script nonce="__MALPDF_CSP_NONCE__">
+    try {
+      const savedScheme = localStorage.getItem("color-scheme");
+      if (savedScheme === "dark" || savedScheme === "light") {
+        document.querySelector('meta[name="color-scheme"]').content = savedScheme;
+      }
+    } catch {}
+  </script>
   <meta name="text-scale" content="scale" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <link rel="stylesheet" href="/assets/dashboard.css?v=__MALPDF_ASSET_VERSION__" />
@@ -65,9 +73,9 @@
           <span id="telemetry-dot" class="w-2 h-2 rounded-full bg-tertiary animate-pulse"></span>
           <span id="telemetry-model-info"><span id="telemetry-status-label">Đang kiểm tra máy chủ</span> • <span id="telemetry-latency" class="num text-tertiary font-bold">Đang kết nối</span></span>
         </div>
-        <button type="button" id="btn-theme-toggle" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-on-surface border border-slate-200 transition flex items-center gap-1.5 shrink-0" aria-label="Chuyển giao diện sáng / tối" title="Chuyển giao diện sáng / tối">
+        <button type="button" id="btn-theme-toggle" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-on-surface border border-slate-200 transition flex items-center gap-1.5 shrink-0" aria-label="Chuyển sang giao diện tối" title="Chuyển sang giao diện tối">
           <span id="theme-toggle-icon" class="material-symbols-outlined text-[16px]" data-icon="dark_mode" aria-hidden="true"></span>
-          <span id="theme-toggle-text" class="hidden sm:inline">Giao diện</span>
+          <span id="theme-toggle-text" class="hidden sm:inline">Tối</span>
         </button>
       </div>
     </div>

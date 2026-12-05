@@ -1443,7 +1443,8 @@ th[aria-sort="descending"] .sort-indicator {
 .chat-prose pre,
 :is(#threat-code-box, #hud-snippet-code, .chat-prose pre) code {
   color-scheme: dark;
-  accent-color: var(--accent-primary);
+  accent-color: #9ccaff;
+  scrollbar-color: #8496b1 #1e2939;
 }
 
 ::highlight(malpdf-js-threat) {

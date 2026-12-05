@@ -58,7 +58,7 @@ def test_index_page_returns_html() -> None:
     assert response.status_code == 200
     assert ui_response.status_code == 200
     assert "MalPDF DeepDetection" in response.text
-    assert '<meta name="color-scheme" content="light dark"' in response.text
+    assert '<meta name="color-scheme" content="light"' in response.text
     assert '<meta name="text-scale" content="scale"' in response.text
     assert "onclick=" not in response.text
     assert "fonts.googleapis.com" not in response.text

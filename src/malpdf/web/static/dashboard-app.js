@@ -29,7 +29,7 @@ const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
 const systemDarkScheme = window.matchMedia("(prefers-color-scheme: dark)");
 
 function isDarkScheme() {
-  return colorSchemeMeta.content === "dark" || (colorSchemeMeta.content !== "light" && systemDarkScheme.matches);
+  return colorSchemeMeta.content === "dark" || (colorSchemeMeta.content === "light dark" && systemDarkScheme.matches);
 }
 
 function updateThemeToggle() {
@@ -44,7 +44,7 @@ function updateThemeToggle() {
 }
 
 function syncThemeMetaFromStorage() {
-  let scheme = "light dark";
+  let scheme = "light";
   try {
     const saved = localStorage.getItem("color-scheme");
     if (saved === "light" || saved === "dark") scheme = saved;
@@ -57,16 +57,20 @@ function syncThemeMetaFromStorage() {
 
 function toggleColorScheme() {
   const next = isDarkScheme() ? "light" : "dark";
-  const matchesSystem = window.matchMedia(`(prefers-color-scheme: ${next})`).matches;
-  colorSchemeMeta.content = matchesSystem ? "light dark" : next;
+  colorSchemeMeta.content = next;
   updateThemeToggle();
   try {
-    if (matchesSystem) localStorage.removeItem("color-scheme");
-    else localStorage.setItem("color-scheme", next);
+    if (next === "light") localStorage.removeItem("color-scheme");
+    else localStorage.setItem("color-scheme", "dark");
   } catch {
     // The theme still applies for the current page if storage is blocked.
   }
 }
+
+window.addEventListener("storage", (event) => {
+  if (!event.key || event.key === "color-scheme") syncThemeMetaFromStorage();
+});
+systemDarkScheme.addEventListener("change", updateThemeToggle);
 
 function initAmbientCyberCanvas() {
   const canvas = document.getElementById("ambient-cyber-canvas");
