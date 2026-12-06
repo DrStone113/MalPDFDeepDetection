@@ -445,7 +445,14 @@ def test_all_cdr_and_session_error_codes_localized_en(tmp_path: Path) -> None:
 
 def test_evidence_five_static_states_and_xai_proof_guards(tmp_path: Path) -> None:
     probe = r"""
-import { buildXaiProofSummary, buildModelAttributionRows, buildStaticBehaviorChain } from "/assets/dashboard-i18n.js";
+import {
+  buildXaiProofSummary,
+  buildModelAttributionRows,
+  buildStaticBehaviorChain,
+  translateTaxonomyCategory,
+  translateTaxonomyFamily,
+  translateSiemAction,
+} from "/assets/dashboard-i18n.js";
 
 const root = document.documentElement;
 try {
@@ -579,10 +586,27 @@ try {
     forensic_dossier: fullEmptyStatic,
   }, "en");
 
+  const famTranslations = {
+    js: translateTaxonomyFamily({ code: "js_script_exec" }, "en"),
+    loop: translateTaxonomyFamily({ code: "buffer_loop_staging" }, "en"),
+    gnn: translateTaxonomyFamily({ code: "gnn-structural" }, "en"),
+    cveFam: translateTaxonomyFamily({ code: "cve-2010-0188" }, "en"),
+    cveCat: translateTaxonomyCategory({ code: "cve-2010-0188" }, "en"),
+  };
+  const siemTranslations = {
+    removed: translateSiemAction("Đã gỡ 5 khóa kích hoạt", "en"),
+    disarming: translateSiemAction("Đang làm sạch tệp", "en"),
+    quarantine: translateSiemAction("Đã lưu vào khu cách ly", "en"),
+    above: translateSiemAction("Vượt ngưỡng cảnh báo", "en"),
+    ablation: translateSiemAction("Gỡ thử trên bản sao: action:open_action (-79.00 điểm %)", "en"),
+  };
+
   root.dataset.unitResult = JSON.stringify({
     proofMap,
     rowsFreqExcluded,
     rowsModelAttn,
+    famTranslations,
+    siemTranslations,
     states: [s1, s2, s3EmptyObjects, s3PartialWithFinding, s4, s5Blocklist, s5UnknownSrc, s5Neural],
   });
 } catch (err) {
@@ -645,6 +669,20 @@ try {
     assert s5_unknown["stages"][0]["tags"] == ["Completed checks"]
     assert s5_neural["state"] == "completed_no_static_triggers"
     assert "neural" in s5_neural["stages"][0]["description"].lower()
+    assert data["famTranslations"] == {
+        "js": "JavaScript-bearing PDF",
+        "loop": "Loop-Heavy Script",
+        "gnn": "Anomalous PDF Structure",
+        "cveFam": "CVE-2010-0188 Exploit",
+        "cveCat": "CVE-2010-0188 Vulnerability",
+    }
+    assert data["siemTranslations"] == {
+        "removed": "Removed 5 active trigger(s)",
+        "disarming": "Sanitizing PDF",
+        "quarantine": "Saved original to quarantine",
+        "above": "Above alert threshold",
+        "ablation": "Excised on copy: action:open_action (-79.00 pp)",
+    }
 
 
 def test_bilingual_full_dashboard_desktop_1440_and_mobile_390(tmp_path: Path) -> None:

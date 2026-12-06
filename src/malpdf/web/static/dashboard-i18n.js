@@ -944,12 +944,17 @@ export function translateTaxonomyHead(head, lang = appState.lang) {
 
 export function translateTaxonomyCategory(cat, lang = appState.lang) {
   if (!isEn(lang)) return cat.label_vi || cat.code || "--";
-  return CATEGORY_EN[cat.code] || cat.label_en || cat.code || "--";
+  const code = String(cat?.code || "").trim();
+  if (/^cve-\d{4}-\d+$/i.test(code)) return `${code.toUpperCase()} Vulnerability`;
+  return CATEGORY_EN[code] || TAXONOMY_HEAD_EN[code]?.category || cat.label_en || code || "--";
 }
 
 export function translateTaxonomyFamily(fam, lang = appState.lang) {
   if (!isEn(lang)) return fam.label_vi || fam.code || "--";
-  return FAMILY_EN[fam.code] || fam.label_en || fam.code || "--";
+  const code = String(fam?.code || "").trim();
+  if (code === "gnn-structural") return "Anomalous PDF Structure";
+  if (/^cve-\d{4}-\d+$/i.test(code)) return `${code.toUpperCase()} Exploit`;
+  return FAMILY_EN[code] || TAXONOMY_HEAD_EN[code]?.family || fam.label_en || code || "--";
 }
 
 export function translateBehaviorTag(tag, lang = appState.lang) {
@@ -2081,6 +2086,18 @@ const SIEM_ACTION_EN = {
   DISARMED: "Sanitized",
   ABLATED: "Ablated",
   DELETED: "Removed from Session",
+  "Đang chờ kiểm tra": "Queued for scan",
+  "Đang kiểm tra tệp": "Scanning PDF",
+  "Đã kiểm tra xong": "Scan completed",
+  "Đang làm sạch tệp": "Sanitizing PDF",
+  "Đã làm sạch xong": "Sanitization completed",
+  "Xử lý thất bại": "Processing failed",
+  "Vượt ngưỡng cảnh báo": "Above alert threshold",
+  "Dưới ngưỡng cảnh báo": "Below alert threshold",
+  "Chưa có điểm đánh giá": "Score unavailable",
+  "Không có khóa cần gỡ; đã xuất lại bản sạch": "0 triggers needed removal; clean copy saved",
+  "Đã lưu vào khu cách ly": "Saved original to quarantine",
+  "Đã xóa khỏi lịch sử": "Removed from scan history",
 };
 
 const SIEM_ACTION_VI = {
@@ -2105,5 +2122,16 @@ export function translateSiemVerdict(verdict, lang = appState.lang) {
 
 export function translateSiemAction(action, lang = appState.lang) {
   const code = String(action || "").trim();
-  return (isEn(lang) ? SIEM_ACTION_EN[code] : SIEM_ACTION_VI[code]) || code || "--";
+  if (!code) return "--";
+  if (!isEn(lang)) return SIEM_ACTION_VI[code] || code;
+  if (SIEM_ACTION_EN[code]) return SIEM_ACTION_EN[code];
+  const removedMatch = code.match(/^Đã gỡ\s+(\d+)\s+khóa kích hoạt$/i);
+  if (removedMatch) return `Removed ${removedMatch[1]} active trigger(s)`;
+  const exciseMatch = code.match(/^Gỡ thử trên bản sao:\s*(.+?)\s*\(([+-]?[\d.]+)\s*điểm %\)$/i);
+  if (exciseMatch) return `Excised on copy: ${exciseMatch[1]} (${exciseMatch[2]} pp)`;
+  const maskMatch = code.match(/^Che nút trong mô hình:\s*(.+?)\s*\(([+-]?[\d.]+)\s*điểm %\)$/i);
+  if (maskMatch) return `Masked node in model: ${maskMatch[1]} (${maskMatch[2]} pp)`;
+  const statusMatch = code.match(/^Trạng thái:\s*(.+)$/i);
+  if (statusMatch) return `Status: ${SIEM_ACTION_EN[statusMatch[1].trim()] || statusMatch[1].trim()}`;
+  return code;
 }
