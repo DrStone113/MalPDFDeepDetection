@@ -1614,12 +1614,15 @@ morph-icon > svg {
 }
 
 #toast-container {
+  --toast-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --toast-bottom-offset: max(1rem, var(--toast-safe-area-bottom));
   position: fixed;
   top: auto;
   right: 1rem;
-  bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+  bottom: var(--toast-bottom-offset);
   left: auto;
-  inset: auto 1rem max(1rem, env(safe-area-inset-bottom, 0px)) auto;
+  inset: auto 1rem var(--toast-bottom-offset) auto;
+  box-sizing: border-box;
   margin: 0;
   padding: 0.25rem;
   border: 0;
@@ -1628,8 +1631,8 @@ morph-icon > svg {
   inline-size: min(24rem, calc(100% - 2rem));
   height: auto;
   block-size: auto;
-  max-height: calc(100vh - 2rem);
-  max-block-size: calc(100dvh - 2rem);
+  max-height: calc(100vh - var(--toast-bottom-offset) - 1rem);
+  max-block-size: calc(100dvh - var(--toast-bottom-offset) - 1rem);
   overflow-x: visible;
   overflow-y: auto;
   pointer-events: none;

@@ -874,3 +874,373 @@ frame.addEventListener("load", async () => {
     for tab, metrics in m_widths.items():
         assert metrics["lang"] == "en", f"{tab} expected EN: {metrics}"
         assert metrics["scrollWidth"] <= 390, f"{tab} EN overflowed 390px: {metrics}"
+
+
+def test_graph_threat_branch_filter_empty_state_ancestor_isolation_and_recovery(tmp_path: Path) -> None:
+    probe_script = r"""
+import { appState } from "/assets/dashboard-core.js";
+import {
+  clearGraphStage,
+  collectThreatBranchNodeIds,
+  initDAGGraph,
+  inspectAndAblateNode,
+  toggleThreatOnlyFilter,
+} from "/assets/dashboard-graph.js";
+
+const root = document.documentElement;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+(async () => {
+  try {
+    for (let i = 0; i < 60 && !window.__malpdfDebug; i++) await sleep(25);
+
+    const zeroIds = Array.from(
+      collectThreatBranchNodeIds(
+        [
+          { id: "catalog:root", desc: { isThreat: false } },
+          { id: "pages:root", desc: { isThreat: "false" } },
+          { id: "page:0", desc: { isThreat: false } },
+        ],
+        [
+          { from: "catalog:root", to: "pages:root" },
+          { from: "pages:root", to: "page:0" },
+        ],
+      ),
+    ).sort();
+
+    const nestedIds = Array.from(
+      collectThreatBranchNodeIds(
+        [
+          { id: "catalog:root", desc: { isThreat: false } },
+          { id: "pages:root", desc: { isThreat: false } },
+          { id: "page:0", desc: { isThreat: false } },
+          { id: "stream:page_0", desc: { isThreat: false } },
+          { id: "page:1", desc: { isThreat: false } },
+          { id: "annot:1_0", desc: { isThreat: false } },
+          { id: "action:annot_1_0", desc: { isThreat: true } },
+        ],
+        [
+          { from: "catalog:root", to: "pages:root" },
+          { from: "pages:root", to: "page:0" },
+          { from: "page:0", to: "stream:page_0" },
+          { from: "pages:root", to: "page:1" },
+          { from: "page:1", to: "annot:1_0" },
+          { from: "annot:1_0", to: "action:annot_1_0" },
+        ],
+      ),
+    ).sort();
+
+    const directCatalogIds = Array.from(
+      collectThreatBranchNodeIds(
+        [
+          { id: "catalog:root", desc: { isThreat: false } },
+          { id: "pages:root", desc: { isThreat: false } },
+          { id: "page:0", desc: { isThreat: false } },
+          { id: "action:open_action", desc: { isThreat: true } },
+          { id: "script:open_action", desc: { isThreat: true } },
+        ],
+        [
+          { from: "catalog:root", to: "pages:root" },
+          { from: "pages:root", to: "page:0" },
+          { from: "catalog:root", to: "action:open_action" },
+          { from: "action:open_action", to: "script:open_action" },
+        ],
+      ),
+    ).sort();
+
+    const cycleIds = Array.from(
+      collectThreatBranchNodeIds(
+        [
+          { id: "a", desc: { isThreat: false } },
+          { id: "b", desc: { isThreat: false } },
+          { id: "threat:1", desc: { isThreat: true } },
+          { id: "orphan_benign", desc: { isThreat: false } },
+        ],
+        [
+          { from: "a", to: "b" },
+          { from: "b", to: "a" },
+          { from: "b", to: "threat:1" },
+          { from: "missing_node", to: "threat:1" },
+        ],
+      ),
+    ).sort();
+
+    const numericZeroIds = Array.from(
+      collectThreatBranchNodeIds(
+        [
+          { id: 0, desc: { isThreat: false } },
+          { id: 1, desc: { isThreat: true } },
+        ],
+        [{ from: 0, to: 1 }],
+      ),
+    ).sort((a, b) => a - b);
+
+    const overlayState = () => {
+      const container = document.getElementById("vis-container");
+      const threatEl = document.getElementById("vis-threat-empty-state");
+      const noScanEl = document.getElementById("vis-empty-placeholder");
+      return {
+        mountedOutside: !container.contains(threatEl) && !container.contains(noScanEl),
+        threatHiddenAttr: threatEl.hidden,
+        threatHiddenClass: threatEl.classList.contains("hidden"),
+        noScanHiddenAttr: noScanEl.hidden,
+        noScanHiddenClass: noScanEl.classList.contains("hidden"),
+      };
+    };
+
+    const benignFivePage = {
+      scan_id: "scan-benign-5p",
+      file_name: "benign_5p.pdf",
+      verdict: "BENIGN",
+      prediction_available: true,
+      malware_probability: 0.02,
+      graph_nodes: [
+        { id: "catalog:root", kind: "catalog", label: "/Catalog", is_threat: false },
+        { id: "pages:root", kind: "pages", label: "/Pages", is_threat: false },
+        { id: "page:0", kind: "page", label: "/Page (0)", is_threat: false },
+        { id: "annot:0_0", kind: "annot", label: "/Annot 0", is_threat: false },
+        { id: "annot:0_1", kind: "annot", label: "/Annot 1", is_threat: false },
+        { id: "annot:0_2", kind: "annot", label: "/Annot 2", is_threat: false },
+        { id: "page:1", kind: "page", label: "/Page (1)", is_threat: false },
+        { id: "page:2", kind: "page", label: "/Page (2)", is_threat: false },
+        { id: "page:3", kind: "page", label: "/Page (3)", is_threat: false },
+        { id: "page:4", kind: "page", label: "/Page (4)", is_threat: false },
+      ],
+      graph_edges: [
+        { from: "catalog:root", to: "pages:root" },
+        { from: "pages:root", to: "page:0" },
+        { from: "page:0", to: "annot:0_0" },
+        { from: "page:0", to: "annot:0_1" },
+        { from: "page:0", to: "annot:0_2" },
+        { from: "pages:root", to: "page:1" },
+        { from: "pages:root", to: "page:2" },
+        { from: "pages:root", to: "page:3" },
+        { from: "pages:root", to: "page:4" },
+      ],
+    };
+
+    appState.currentScanResult = benignFivePage;
+    appState.dagGraphDirty = true;
+    appState.ablatedGraphNodeIds.clear();
+    await window.__malpdfDebug.switchTab("graph", { transition: false });
+    for (let i = 0; i < 80 && (!window.vis || appState.dagGraphDirty); i++) await sleep(25);
+    await sleep(60);
+
+    const initialCanvasCount = document.querySelectorAll("#vis-container canvas").length;
+    const initialOverlay = overlayState();
+
+    document.getElementById("btn-graph-filter-threat").click();
+    await sleep(40);
+
+    const emptyCanvasCount = document.querySelectorAll("#vis-container canvas").length;
+    const emptyNodeCount = document.getElementById("graph-node-count").textContent.trim();
+    const emptyEdgeCount = document.getElementById("graph-edge-count").textContent.trim();
+    const emptyOverlay = overlayState();
+    const emptyTitleVi = document.getElementById("vis-threat-empty-title").textContent.trim();
+    const emptyToggleSubVi = document.getElementById("lbl-graph-filter-threat").textContent.trim();
+    const emptyHudTitle = document.getElementById("hud-node-title").textContent.trim();
+    const emptyAblateDisabled = document.getElementById("btn-ablate-node").getAttribute("aria-disabled");
+
+    document.getElementById("btn-lang-toggle").click();
+    await sleep(60);
+    const emptyOverlayEn = overlayState();
+    const emptyTitleEn = document.getElementById("vis-threat-empty-title").textContent.trim();
+    const emptyBtnEn = document.getElementById("btn-graph-show-all-branches").textContent.trim();
+
+    document.getElementById("btn-lang-toggle").click();
+    await sleep(60);
+    const emptyTitleBackVi = document.getElementById("vis-threat-empty-title").textContent.trim();
+
+    await inspectAndAblateNode("annot:0_2");
+    await sleep(40);
+    const afterInspectCanvasCount = document.querySelectorAll("#vis-container canvas").length;
+    const afterInspectOverlay = overlayState();
+    const afterInspectFilterChecked = document.getElementById("btn-graph-filter-threat").getAttribute("aria-checked");
+    const afterInspectCompactChecked = document.getElementById("btn-graph-compact").getAttribute("aria-checked");
+    const afterInspectSelectedId = appState.selectedGraphNode?.id || null;
+
+    const threatScan = {
+      scan_id: "scan-threat-ablate",
+      file_name: "threat_sample.pdf",
+      verdict: "MALICIOUS",
+      prediction_available: true,
+      malware_probability: 0.94,
+      graph_nodes: [
+        { id: "catalog:root", kind: "catalog", label: "/Catalog", is_threat: false },
+        { id: "pages:root", kind: "pages", label: "/Pages", is_threat: false },
+        { id: "page:0", kind: "page", label: "/Page (0)", is_threat: false },
+        { id: "action:open_action", kind: "action", label: "/OpenAction", is_threat: true },
+        { id: "script:open_action", kind: "script", label: "/JS", is_threat: true },
+      ],
+      graph_edges: [
+        { from: "catalog:root", to: "pages:root" },
+        { from: "pages:root", to: "page:0" },
+        { from: "catalog:root", to: "action:open_action" },
+        { from: "action:open_action", to: "script:open_action" },
+      ],
+    };
+    appState.currentScanResult = threatScan;
+    appState.dagGraphDirty = false;
+    appState.ablatedGraphNodeIds.clear();
+    toggleThreatOnlyFilter();
+    await sleep(40);
+    const threatFilteredCount = document.getElementById("graph-node-count").textContent.trim();
+    const threatFilteredEdges = document.getElementById("graph-edge-count").textContent.trim();
+
+    appState.ablatedGraphNodeIds.add("action:open_action");
+    appState.ablatedGraphNodeIds.add("script:open_action");
+    appState.lastAblationResult = {
+      ablation_method: "pikepdf_binary_excision",
+      verdict_after: "BENIGN",
+      excised_keys: ["/OpenAction", "/JS"],
+      prob_before: 0.94,
+      prob_after: 0.03,
+      prob_delta: -0.91,
+      remaining_threat_node_ids: [],
+      latency_ms: 12.4,
+    };
+    initDAGGraph(threatScan, { preserveAblation: true });
+    await sleep(40);
+    const ablatedOverlay = overlayState();
+    const ablatedDescVi = document.getElementById("vis-threat-empty-desc").textContent.trim();
+    const ablatedBoxVisible = !document.getElementById("ablation-result-box").classList.contains("hidden");
+
+    const recoveryBtn = document.getElementById("btn-graph-show-all-branches");
+    recoveryBtn.focus();
+    recoveryBtn.click();
+    await sleep(40);
+    const recoveredOverlay = overlayState();
+    const recoveredCanvasCount = document.querySelectorAll("#vis-container canvas").length;
+    const recoveredAblationStillVisible = !document.getElementById("ablation-result-box").classList.contains("hidden");
+    const recoveredFocusId = document.activeElement?.id || null;
+
+    const emptyGraphScan = {
+      scan_id: "scan-empty-graph",
+      file_name: "locked_empty.pdf",
+      verdict: "UNAVAILABLE",
+      prediction_available: false,
+      graph_nodes: [],
+      graph_edges: [],
+    };
+    appState.currentScanResult = emptyGraphScan;
+    appState.dagGraphDirty = false;
+    toggleThreatOnlyFilter();
+    await sleep(30);
+    const emptyScanFilteredOverlay = overlayState();
+    document.getElementById("btn-graph-show-all-branches").click();
+    await sleep(30);
+    const emptyScanUnfilteredCanvasCount = document.querySelectorAll("#vis-container canvas").length;
+    const emptyScanUnfilteredOverlay = overlayState();
+
+    clearGraphStage();
+    await sleep(30);
+    const clearedOverlay = overlayState();
+    const clearedCanvasCount = document.querySelectorAll("#vis-container canvas").length;
+
+    root.dataset.graphThreatResult = JSON.stringify({
+      zeroIds,
+      nestedIds,
+      directCatalogIds,
+      cycleIds,
+      numericZeroIds,
+      initialCanvasCount,
+      initialOverlay,
+      emptyCanvasCount,
+      emptyNodeCount,
+      emptyEdgeCount,
+      emptyOverlay,
+      emptyTitleVi,
+      emptyToggleSubVi,
+      emptyHudTitle,
+      emptyAblateDisabled,
+      emptyOverlayEn,
+      emptyTitleEn,
+      emptyBtnEn,
+      emptyTitleBackVi,
+      afterInspectCanvasCount,
+      afterInspectOverlay,
+      afterInspectFilterChecked,
+      afterInspectCompactChecked,
+      afterInspectSelectedId,
+      threatFilteredCount,
+      threatFilteredEdges,
+      ablatedOverlay,
+      ablatedDescVi,
+      ablatedBoxVisible,
+      recoveredOverlay,
+      recoveredCanvasCount,
+      recoveredAblationStillVisible,
+      recoveredFocusId,
+      emptyScanFilteredOverlay,
+      emptyScanUnfilteredCanvasCount,
+      emptyScanUnfilteredOverlay,
+      clearedOverlay,
+      clearedCanvasCount,
+    });
+  } catch (err) {
+    root.dataset.runtimeError = String(err?.stack || err);
+  }
+})();
+"""
+    server, _thread = _serve_bilingual_harness(probe_script)
+    try:
+        port = server.server_address[1]
+        attrs = _browser_attributes(
+            tmp_path,
+            url=f"http://127.0.0.1:{port}/",
+            extra_args=["--window-size=1440,960", "--force-prefers-reduced-motion"],
+            virtual_time_budget=18000,
+            profile_name="graph-threat-branch-filter",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert "data-runtime-error" not in attrs, attrs.get("data-runtime-error")
+    res = json.loads(attrs["data-graph-threat-result"])
+
+    def _assert_overlay(state: dict[str, bool], *, threat_hidden: bool, no_scan_hidden: bool) -> None:
+        assert state["mountedOutside"] is True, state
+        assert state["threatHiddenAttr"] is threat_hidden, state
+        assert state["threatHiddenClass"] is threat_hidden, state
+        assert state["noScanHiddenAttr"] is no_scan_hidden, state
+        assert state["noScanHiddenClass"] is no_scan_hidden, state
+
+    assert res["zeroIds"] == []
+    assert res["nestedIds"] == ["action:annot_1_0", "annot:1_0", "catalog:root", "page:1", "pages:root"]
+    assert res["directCatalogIds"] == ["action:open_action", "catalog:root", "script:open_action"]
+    assert res["cycleIds"] == ["a", "b", "threat:1"]
+    assert res["numericZeroIds"] == [0, 1]
+    assert res["initialCanvasCount"] == 1
+    _assert_overlay(res["initialOverlay"], threat_hidden=True, no_scan_hidden=True)
+    assert res["emptyCanvasCount"] == 0
+    assert res["emptyNodeCount"] == "0"
+    assert res["emptyEdgeCount"] == "0"
+    _assert_overlay(res["emptyOverlay"], threat_hidden=False, no_scan_hidden=True)
+    assert res["emptyTitleVi"] == "Không có nhánh đồ thị nguy hiểm"
+    assert "Không có nhánh nguy hiểm" in res["emptyToggleSubVi"]
+    assert res["emptyHudTitle"] == "Chi tiết thành phần"
+    assert res["emptyAblateDisabled"] == "true"
+    _assert_overlay(res["emptyOverlayEn"], threat_hidden=False, no_scan_hidden=True)
+    assert res["emptyTitleEn"] == "No suspicious graph branches"
+    assert res["emptyBtnEn"] == "Turn off suspicious-branch filter"
+    assert res["emptyTitleBackVi"] == "Không có nhánh đồ thị nguy hiểm"
+    assert res["afterInspectCanvasCount"] == 1
+    _assert_overlay(res["afterInspectOverlay"], threat_hidden=True, no_scan_hidden=True)
+    assert res["afterInspectFilterChecked"] == "false"
+    assert res["afterInspectCompactChecked"] == "false"
+    assert res["afterInspectSelectedId"] == "annot:0_2"
+    assert res["threatFilteredCount"] == "3 (lọc từ 5)"
+    assert res["threatFilteredEdges"] == "2"
+    _assert_overlay(res["ablatedOverlay"], threat_hidden=False, no_scan_hidden=True)
+    assert "đã được gỡ thử trên bản sao" in res["ablatedDescVi"]
+    assert res["ablatedBoxVisible"] is True
+    _assert_overlay(res["recoveredOverlay"], threat_hidden=True, no_scan_hidden=True)
+    assert res["recoveredCanvasCount"] == 1
+    assert res["recoveredAblationStillVisible"] is True
+    assert res["recoveredFocusId"] == "btn-graph-controls-toggle"
+    _assert_overlay(res["emptyScanFilteredOverlay"], threat_hidden=False, no_scan_hidden=True)
+    assert res["emptyScanUnfilteredCanvasCount"] == 1
+    _assert_overlay(res["emptyScanUnfilteredOverlay"], threat_hidden=True, no_scan_hidden=True)
+    _assert_overlay(res["clearedOverlay"], threat_hidden=True, no_scan_hidden=False)
+    assert res["clearedCanvasCount"] == 0

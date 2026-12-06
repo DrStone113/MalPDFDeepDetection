@@ -178,7 +178,14 @@ async function assertSelectOpenHoverElevation(page, selector) {
     await page.locator("#vis-container canvas").waitFor();
     await page.locator("#btn-graph-controls-toggle").click();
     await assertPointerPressElevation(page, "#btn-graph-compact");
-    await page.locator("#btn-graph-controls-close").click();
+    await page.locator("#btn-graph-filter-threat").click();
+    await page.locator("#vis-threat-empty-state").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#vis-container canvas").count(), 0);
+    assert.equal((await page.locator("#graph-node-count").textContent()).trim(), "0");
+    assert.match(await page.locator("#vis-threat-empty-title").textContent(), /Không có nhánh đồ thị nguy hiểm/);
+    await page.locator("#btn-graph-show-all-branches").click();
+    await page.locator("#vis-threat-empty-state").waitFor({ state: "hidden" });
+    await page.locator("#vis-container canvas").waitFor({ state: "visible" });
     await page.locator("#tab-cdr").click();
 
     const secondUrl = origin + "/api/disarm/" + second + "?include_preview_images=false";

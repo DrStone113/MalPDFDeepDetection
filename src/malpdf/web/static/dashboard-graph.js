@@ -16,9 +16,109 @@ let graphRender = null;
 let graphLayoutMode = "network";
 let graphThreatOnlyFilter = false;
 let graphCompactPages = true;
+let graphInitialized = false;
 let currentMappedGraphNodes = [];
+let currentVisibleNodeIds = new Set();
 let currentVisibleEdges = [];
 let graphAnimFrameId = null;
+
+export function collectThreatBranchNodeIds(allMapped, rawEdges) {
+  const nodeById = new Map();
+  const threatIds = [];
+  for (const item of allMapped || []) {
+    if (item?.id === undefined || item.id === null || item.id === "") continue;
+    nodeById.set(item.id, item);
+    if (item.desc?.isThreat === true) threatIds.push(item.id);
+  }
+  if (threatIds.length === 0) return new Set();
+
+  const parentsByTarget = new Map();
+  for (const edge of rawEdges || []) {
+    if (!edge || !nodeById.has(edge.from) || !nodeById.has(edge.to)) continue;
+    let parents = parentsByTarget.get(edge.to);
+    if (!parents) {
+      parents = [];
+      parentsByTarget.set(edge.to, parents);
+    }
+    parents.push(edge.from);
+  }
+
+  const branchIds = new Set(threatIds);
+  const queue = [...threatIds];
+  while (queue.length > 0) {
+    const currentId = queue.shift();
+    const parents = parentsByTarget.get(currentId);
+    if (!parents) continue;
+    for (const parentId of parents) {
+      if (!branchIds.has(parentId)) {
+        branchIds.add(parentId);
+        queue.push(parentId);
+      }
+    }
+  }
+  return branchIds;
+}
+
+function _syncGraphStageOverlays(mode, { allAblated = false } = {}) {
+  const emptyPl = document.getElementById("vis-empty-placeholder");
+  if (emptyPl) {
+    const hideNoScan = mode !== "no_scan";
+    emptyPl.hidden = hideNoScan;
+    emptyPl.classList.toggle("hidden", hideNoScan);
+  }
+  const threatEmpty = document.getElementById("vis-threat-empty-state");
+  if (threatEmpty) {
+    const hideThreatEmpty = mode !== "threat_empty";
+    threatEmpty.hidden = hideThreatEmpty;
+    threatEmpty.classList.toggle("hidden", hideThreatEmpty);
+    if (!hideThreatEmpty) {
+      const titleEl = document.getElementById("vis-threat-empty-title");
+      const descEl = document.getElementById("vis-threat-empty-desc");
+      if (titleEl) titleEl.textContent = t("graph_no_threat_branch_title");
+      if (descEl) {
+        descEl.textContent = t(allAblated ? "graph_no_threat_branch_ablated_desc" : "graph_no_threat_branch_desc");
+      }
+    }
+  }
+}
+
+function resetHudInspector({ preserveAblationBox = false, noThreatBranchEmpty = false } = {}) {
+  appState.selectedGraphNode = null;
+  syncGraphNodeReadiness();
+
+  const setText = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  setText("graph-node-details", t(noThreatBranchEmpty ? "graph_no_threat_branch_title" : "graph_click_hint"));
+  setText("hud-node-badge", t("hud_badge_default"));
+  setText("hud-node-title", t("hud_title_default"));
+  setText("hud-node-subtitle", t("hud_subtitle_default"));
+
+  const statusTag = document.getElementById("hud-node-status-tag");
+  if (statusTag) {
+    statusTag.textContent = t("hud_status_default");
+    statusTag.className =
+      "px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 text-on-surface-variant border border-slate-200 shrink-0";
+  }
+
+  const plainBox = document.getElementById("hud-node-plain-box");
+  if (plainBox) {
+    plainBox.className = "p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1 neu-raised-tile";
+  }
+  setText("hud-node-plain-explain", t("hud_what_default"));
+  setText("hud-node-type", "-");
+  setText("hud-node-size", "-");
+  setText("hud-node-entropy", "-");
+  setText("hud-node-saliency", "-");
+  setText("hud-snippet-code", t("hud_snippet_default"));
+  setText("ablate-text", t("ablation_run_btn"));
+
+  if (!preserveAblationBox) {
+    appState.lastAblationResult = null;
+    document.getElementById("ablation-result-box")?.classList.add("hidden");
+  }
+}
 
 function hasSelectedGraphNode() {
   return Boolean(appState.selectedGraphNode);
@@ -454,6 +554,7 @@ function _renderGraphFlowSummaryBar(mappedNodes) {
 
 export function toggleGraphControlsPopover(forceState) {
   const popover = document.getElementById("graph-controls-popover");
+  if (!popover) return;
   if (typeof popover.togglePopover === "function") {
     if (typeof forceState === "boolean") popover.togglePopover(forceState);
     else popover.togglePopover();
@@ -491,6 +592,7 @@ export function wireGraphControls() {
     "btn-graph-mode-tree": () => setGraphLayoutMode("hierarchical"),
     "btn-graph-compact": toggleCompactPagesMode,
     "btn-graph-filter-threat": toggleThreatOnlyFilter,
+    "btn-graph-show-all-branches": disableThreatOnlyFilter,
     "btn-graph-physics": togglePhysics,
     "btn-graph-fit-popover": networkFit,
     "btn-graph-fit-quick": networkFit,
@@ -499,7 +601,7 @@ export function wireGraphControls() {
     "btn-ablate-node": () => executeNodeAblation("surgical"),
     "btn-ablate-all": () => executeNodeAblation("all_triggers"),
   };
-  for (const [id, listener] of Object.entries(actions)) byId(id).addEventListener("click", listener);
+  for (const [id, listener] of Object.entries(actions)) byId(id)?.addEventListener("click", listener);
   window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", (event) => {
     if (event.matches) _stopGraphCanvasAnimation();
     else _startGraphCanvasAnimation();
@@ -543,7 +645,20 @@ function _syncGraphControlsUI() {
     threatBtn.className = graphThreatOnlyFilter ? rowDanger : rowIdle;
     threatBtn.setAttribute("aria-checked", graphThreatOnlyFilter ? "true" : "false");
   }
-  if (threatLbl) threatLbl.textContent = t(graphThreatOnlyFilter ? "graph_threat_only" : "graph_threat_all");
+  const hasLoadedEmptyThreat =
+    graphThreatOnlyFilter &&
+    graphInitialized &&
+    Boolean(appState.currentScanResult) &&
+    !currentMappedGraphNodes.some((n) => n.desc?.isThreat === true);
+  if (threatLbl) {
+    threatLbl.textContent = t(
+      graphThreatOnlyFilter
+        ? hasLoadedEmptyThreat
+          ? "graph_threat_only_empty"
+          : "graph_threat_only"
+        : "graph_threat_all",
+    );
+  }
   if (threatTrack)
     threatTrack.className = graphThreatOnlyFilter ? "graph-switch-track is-danger" : "graph-switch-track";
 
@@ -572,7 +687,7 @@ function _syncGraphControlsUI() {
   if (statusPill) {
     const layoutText = t(isHierarchical ? "graph_mode_tree" : "graph_mode_network");
     if (graphThreatOnlyFilter) {
-      statusPill.textContent = en ? `${layoutText} · Flagged only` : `${layoutText} · Chỉ dấu hiệu tĩnh`;
+      statusPill.textContent = en ? `${layoutText} · Suspicious branches` : `${layoutText} · Chỉ nhánh nguy hiểm`;
       statusPill.className =
         "px-1.5 py-0.5 rounded-md bg-red-50 text-error border border-red-200 text-[11px] font-bold whitespace-nowrap";
     } else if (!graphCompactPages) {
@@ -593,7 +708,9 @@ export function resetGraphViewControls() {
   graphThreatOnlyFilter = false;
   physicsEnabled = true;
   _syncGraphControlsUI();
-  if (appState.currentScanResult) initDAGGraph(appState.currentScanResult);
+  if (appState.currentScanResult && !appState.dagGraphDirty && window.vis) {
+    initDAGGraph(appState.currentScanResult, { preserveAblation: Boolean(appState.lastAblationResult) });
+  }
   networkFit();
 }
 
@@ -601,19 +718,76 @@ export function setGraphLayoutMode(mode) {
   graphLayoutMode = mode === "hierarchical" ? "hierarchical" : "network";
   physicsEnabled = graphLayoutMode !== "hierarchical";
   _syncGraphControlsUI();
-  if (appState.currentScanResult) initDAGGraph(appState.currentScanResult);
+  if (appState.currentScanResult && !appState.dagGraphDirty && window.vis) {
+    initDAGGraph(appState.currentScanResult, { preserveAblation: Boolean(appState.lastAblationResult) });
+  }
 }
 
 export function toggleCompactPagesMode() {
   graphCompactPages = !graphCompactPages;
   _syncGraphControlsUI();
-  if (appState.currentScanResult) initDAGGraph(appState.currentScanResult);
+  if (appState.currentScanResult && !appState.dagGraphDirty && window.vis) {
+    initDAGGraph(appState.currentScanResult, { preserveAblation: Boolean(appState.lastAblationResult) });
+  }
 }
 
 export function toggleThreatOnlyFilter() {
   graphThreatOnlyFilter = !graphThreatOnlyFilter;
   _syncGraphControlsUI();
-  if (appState.currentScanResult) initDAGGraph(appState.currentScanResult);
+  if (appState.currentScanResult && !appState.dagGraphDirty && window.vis) {
+    initDAGGraph(appState.currentScanResult, { preserveAblation: Boolean(appState.lastAblationResult) });
+  }
+}
+
+export function disableThreatOnlyFilter() {
+  if (!graphThreatOnlyFilter) return;
+  const restoreFocusToControls = document.activeElement?.id === "btn-graph-show-all-branches";
+  graphThreatOnlyFilter = false;
+  toggleGraphControlsPopover(false);
+  _syncGraphControlsUI();
+  if (appState.currentScanResult && !appState.dagGraphDirty && window.vis) {
+    initDAGGraph(appState.currentScanResult, { preserveAblation: Boolean(appState.lastAblationResult) });
+  }
+  if (restoreFocusToControls) {
+    document.getElementById("btn-graph-controls-toggle")?.focus();
+  }
+}
+
+export function clearGraphStage() {
+  _stopGraphCanvasAnimation();
+  if (network) {
+    network.destroy();
+    network = null;
+  }
+  graphInitialized = false;
+  currentMappedGraphNodes = [];
+  currentVisibleNodeIds = new Set();
+  currentVisibleEdges = [];
+  const nodeCountEl = document.getElementById("graph-node-count");
+  const edgeCountEl = document.getElementById("graph-edge-count");
+  if (nodeCountEl) nodeCountEl.textContent = "0";
+  if (edgeCountEl) edgeCountEl.textContent = "0";
+  const barEl = document.getElementById("graph-flow-summary-bar");
+  const badgeEl = document.getElementById("graph-flow-summary-badge");
+  const stepsEl = document.getElementById("graph-flow-steps");
+  if (barEl) {
+    barEl.className =
+      "mb-2.5 p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200 text-on-surface space-y-2 neu-well";
+  }
+  if (badgeEl) {
+    badgeEl.textContent = t("graph_flow_no_file");
+    badgeEl.className = "px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-200 text-slate-700";
+  }
+  if (stepsEl) {
+    stepsEl.replaceChildren();
+    const emptyNote = document.createElement("span");
+    emptyNote.className = "text-on-surface-variant text-xs";
+    emptyNote.textContent = t("graph_flow_empty");
+    stepsEl.appendChild(emptyNote);
+  }
+  _syncGraphStageOverlays("no_scan");
+  _syncGraphControlsUI();
+  resetHudInspector({ preserveAblationBox: false, noThreatBranchEmpty: false });
 }
 
 export function _stopGraphCanvasAnimation() {
@@ -686,12 +860,12 @@ export function showCurrentGraph() {
   return task;
 }
 
-export function initDAGGraph(data) {
+export function initDAGGraph(data, { preserveAblation = false } = {}) {
   const vis = window.vis;
   if (!vis) throw new Error("Không tải được thư viện sơ đồ.");
   const container = document.getElementById("vis-container");
-  const emptyPl = document.getElementById("vis-empty-placeholder");
-  if (emptyPl) emptyPl.remove();
+  const keptAblation = preserveAblation ? appState.lastAblationResult : null;
+  graphInitialized = true;
   let nodesArray = [];
   const edgesArray = [];
 
@@ -856,10 +1030,8 @@ export function initDAGGraph(data) {
     }
 
     if (graphThreatOnlyFilter) {
-      const anyThreat = allMapped.some((item) => item.desc.isThreat);
-      nodesArray = anyThreat
-        ? allMapped.filter((item) => item.id === "catalog:root" || item.id === "pages:root" || item.desc.isThreat)
-        : allMapped.filter((item) => !hiddenByClusterIds.has(item.id));
+      const threatBranchIds = collectThreatBranchNodeIds(allMapped, rawEdges);
+      nodesArray = threatBranchIds.size > 0 ? allMapped.filter((item) => threatBranchIds.has(item.id)) : [];
     } else {
       nodesArray = allMapped.filter((item) => !hiddenByClusterIds.has(item.id));
       if (clusterNodeObj) nodesArray.push(clusterNodeObj);
@@ -891,6 +1063,7 @@ export function initDAGGraph(data) {
     });
 
     if (
+      !graphThreatOnlyFilter &&
       clusterNodeObj &&
       visibleIds.has("pages:root") &&
       rawEdges.some(
@@ -910,21 +1083,48 @@ export function initDAGGraph(data) {
     }
   } else {
     currentMappedGraphNodes = [];
+    _renderGraphFlowSummaryBar([]);
   }
 
+  currentVisibleNodeIds = new Set(nodesArray.map((item) => item.id));
   currentVisibleEdges = edgesArray;
   document.getElementById("graph-node-count").textContent =
-    currentMappedGraphNodes.length > nodesArray.length
-      ? isEn()
-        ? `${nodesArray.length} (from ${currentMappedGraphNodes.length})`
-        : `${nodesArray.length} (gộp từ ${currentMappedGraphNodes.length})`
-      : `${nodesArray.length}`;
-  document.getElementById("graph-edge-count").textContent = edgesArray.length;
+    nodesArray.length === 0
+      ? "0"
+      : currentMappedGraphNodes.length > nodesArray.length
+        ? graphThreatOnlyFilter
+          ? isEn()
+            ? `${nodesArray.length} (filtered from ${currentMappedGraphNodes.length})`
+            : `${nodesArray.length} (lọc từ ${currentMappedGraphNodes.length})`
+          : isEn()
+            ? `${nodesArray.length} (from ${currentMappedGraphNodes.length})`
+            : `${nodesArray.length} (gộp từ ${currentMappedGraphNodes.length})`
+        : `${nodesArray.length}`;
+  document.getElementById("graph-edge-count").textContent = String(edgesArray.length);
+
+  const isNoThreatBranchEmpty = Boolean(graphThreatOnlyFilter && nodesArray.length === 0);
+  const allAblated = currentMappedGraphNodes.some((item) => item.desc?.wasThreat && item.desc?.isAblated);
+  _syncGraphStageOverlays(isNoThreatBranchEmpty ? "threat_empty" : "canvas", { allAblated });
+
+  const isHierarchical = graphLayoutMode === "hierarchical";
+  if (isNoThreatBranchEmpty) {
+    _stopGraphCanvasAnimation();
+    if (network) {
+      network.destroy();
+      network = null;
+    }
+    physicsEnabled = !isHierarchical;
+    _syncGraphControlsUI();
+    resetHudInspector({ preserveAblationBox: Boolean(keptAblation), noThreatBranchEmpty: true });
+    if (keptAblation) {
+      appState.lastAblationResult = keptAblation;
+      renderAblationResultBox(keptAblation);
+    }
+    return;
+  }
 
   const nodes = new vis.DataSet(nodesArray);
   const edges = new vis.DataSet(edgesArray);
-
-  const isHierarchical = graphLayoutMode === "hierarchical";
   const options = {
     layout: isHierarchical
       ? {
@@ -1112,18 +1312,22 @@ export function initDAGGraph(data) {
   const preservedSelection =
     appState.selectedGraphNode && nodesArray.find((n) => n.id === appState.selectedGraphNode.id);
   const threatNode = nodesArray.find((n) => n.desc?.isThreat);
+  const keepAblationBox = Boolean(keptAblation);
   if (preservedSelection) {
     selectNodeForInspection(preservedSelection, true);
     network.selectNodes([preservedSelection.id]);
   } else if (threatNode) {
-    selectNodeForInspection(threatNode);
+    selectNodeForInspection(threatNode, keepAblationBox);
     network.selectNodes([threatNode.id]);
   } else if (nodesArray.length > 0) {
-    selectNodeForInspection(nodesArray[0]);
+    selectNodeForInspection(nodesArray[0], keepAblationBox);
     network.selectNodes([nodesArray[0].id]);
   } else {
-    appState.selectedGraphNode = null;
-    syncGraphNodeReadiness();
+    resetHudInspector({ preserveAblationBox: keepAblationBox, noThreatBranchEmpty: isNoThreatBranchEmpty });
+  }
+  if (keptAblation) {
+    appState.lastAblationResult = keptAblation;
+    renderAblationResultBox(keptAblation);
   }
 }
 
@@ -1237,30 +1441,30 @@ export async function inspectAndAblateNode(targetId) {
             String(n.rawMeta.label || "").includes(targetId))),
     );
     if (found) {
-      let needsReinit = false;
-      if (graphThreatOnlyFilter && !found.desc?.isThreat && found.id !== "catalog:root" && found.id !== "pages:root") {
+      const keepAblation = Boolean(appState.lastAblationResult);
+      if (graphThreatOnlyFilter && !currentVisibleNodeIds.has(found.id)) {
         graphThreatOnlyFilter = false;
-        needsReinit = true;
-      }
-      if (
-        graphCompactPages &&
-        found.desc &&
-        found.desc.pageIndex !== null &&
-        found.desc.pageIndex >= 3 &&
-        !found.desc.isThreat
-      ) {
-        graphCompactPages = false;
-        needsReinit = true;
-      }
-      if (needsReinit) {
         _syncGraphControlsUI();
-        if (appState.currentScanResult) initDAGGraph(appState.currentScanResult);
+        if (appState.currentScanResult && window.vis) {
+          initDAGGraph(appState.currentScanResult, { preserveAblation: keepAblation });
+        }
       }
-      selectNodeForInspection(found);
+      if (graphCompactPages && !currentVisibleNodeIds.has(found.id)) {
+        graphCompactPages = false;
+        _syncGraphControlsUI();
+        if (appState.currentScanResult && window.vis) {
+          initDAGGraph(appState.currentScanResult, { preserveAblation: keepAblation });
+        }
+      }
+      const resolvedFound = currentMappedGraphNodes.find((n) => n.id === found.id) || found;
+      selectNodeForInspection(resolvedFound, keepAblation);
       if (network) {
         try {
-          network.selectNodes([found.id]);
-          network.focus(found.id, { scale: 1.15, animation: { duration: 320, easingFunction: "easeInOutQuad" } });
+          network.selectNodes([resolvedFound.id]);
+          network.focus(resolvedFound.id, {
+            scale: 1.15,
+            animation: { duration: 320, easingFunction: "easeInOutQuad" },
+          });
         } catch (_e) {}
       }
     }
@@ -1347,13 +1551,11 @@ export function refreshGraphLocale() {
   syncGraphLoadStatusLocale();
   _syncGraphControlsUI();
   syncGraphNodeReadiness();
-  if (network && appState.currentScanResult && !appState.dagGraphDirty) {
-    const keepAblation = appState.lastAblationResult;
-    initDAGGraph(appState.currentScanResult);
-    if (keepAblation) {
-      appState.lastAblationResult = keepAblation;
-      renderAblationResultBox(keepAblation);
-    }
+  if ((network || graphInitialized) && appState.currentScanResult && !appState.dagGraphDirty && window.vis) {
+    initDAGGraph(appState.currentScanResult, { preserveAblation: Boolean(appState.lastAblationResult) });
+  } else if (!appState.currentScanResult) {
+    _syncGraphStageOverlays("no_scan");
+    resetHudInspector({ preserveAblationBox: false, noThreatBranchEmpty: false });
   } else if (appState.lastAblationResult) {
     renderAblationResultBox(appState.lastAblationResult);
   }
@@ -1433,17 +1635,19 @@ export async function executeNodeAblation(mode = "surgical") {
     const en = isEn();
     setIcon(icon, "content_cut");
     icon.classList.remove("animate-spin");
-    text.textContent = appState.selectedGraphNode?.desc?.isCluster
-      ? en
-        ? "Expand Page Cluster"
-        : "Mở cụm trang"
-      : appState.selectedGraphNode?.desc?.isThreat
+    text.textContent = !appState.selectedGraphNode
+      ? t("ablation_run_btn")
+      : appState.selectedGraphNode.desc?.isCluster
         ? en
-          ? "Test-Remove on Copy"
-          : "Thử gỡ trên bản sao"
-        : en
-          ? "Mask Node in Model Input"
-          : "Thử che đặc trưng trong mô hình";
+          ? "Expand Page Cluster"
+          : "Mở cụm trang"
+        : appState.selectedGraphNode.desc?.isThreat
+          ? en
+            ? "Test-Remove on Copy"
+            : "Thử gỡ trên bản sao"
+          : en
+            ? "Mask Node in Model Input"
+            : "Thử che đặc trưng trong mô hình";
     btn.disabled = false;
     btn.removeAttribute("aria-busy");
     syncGraphNodeReadiness();

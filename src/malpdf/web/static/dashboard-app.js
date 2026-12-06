@@ -735,6 +735,7 @@ async function handleFileSelect(file) {
   appState.currentScanResult = null;
   appState.currentCDRAudit = null;
   appState.selectedGraphNode = null;
+  graphModule?.clearGraphStage?.();
   syncBrandShieldTone("caution");
   syncWorkbenchState({ scanning: true });
   resetCDRAfterCard(file.name);
@@ -1717,6 +1718,7 @@ async function deleteScanJob(event, scanId) {
       appState.currentScanResult = null;
       appState.currentCDRAudit = null;
       appState.selectedGraphNode = null;
+      graphModule?.clearGraphStage?.();
       syncBrandShieldTone("caution");
       syncWorkbenchState({ scanning: false });
       resetCDRAfterCard();

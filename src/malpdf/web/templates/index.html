@@ -826,8 +826,8 @@
                             <span class="flex items-center gap-2 min-w-0">
                               <span class="material-symbols-outlined text-[16px] text-error shrink-0" data-icon="filter_alt" aria-hidden="true"></span>
                               <span class="min-w-0">
-                                <span class="block font-semibold text-on-surface leading-tight" data-i18n="graph_threat_title">Chỉ hiện đối tượng có dấu hiệu</span>
-                                <span id="lbl-graph-filter-threat" class="block text-[11px] text-on-surface-variant truncate" data-i18n="graph_threat_all">Đang hiển thị tất cả thành phần</span>
+                                <span class="block font-semibold text-on-surface leading-tight" data-i18n="graph_threat_title">Chỉ hiện nhánh đồ thị nguy hiểm</span>
+                                <span id="lbl-graph-filter-threat" class="block text-[11px] text-on-surface-variant truncate" data-i18n="graph_threat_all">Đang hiển thị toàn bộ nhánh</span>
                               </span>
                             </span>
                             <span id="switch-graph-filter-threat" class="graph-switch-track"><span class="graph-switch-thumb"></span></span>
@@ -866,15 +866,31 @@
                 </button>
               </div>
 
-              <div id="vis-container" class="relative">
-                <div id="vis-empty-placeholder" class="h-full flex flex-col items-center justify-center text-center p-8 pt-16 text-on-surface-variant space-y-3">
-                  <span class="material-symbols-outlined text-[48px] text-slate-300" data-icon="account_tree" aria-hidden="true"></span>
-                  <div class="max-w-sm space-y-1">
-                    <p class="font-bold text-sm text-on-surface" data-i18n="graph_empty_title">Chưa có sơ đồ để hiển thị</p>
-                    <p class="text-xs" data-i18n="graph_empty_desc">Tải tệp PDF lên ở mục "Quét tệp PDF" trước để xem sơ đồ cấu trúc các đối tượng trong tài liệu.</p>
+              <div id="vis-container" class="relative"></div>
+
+              <div id="vis-empty-placeholder" class="absolute inset-0 z-10 flex flex-col items-center justify-center text-center p-8 pt-16 text-on-surface-variant space-y-3 pointer-events-none">
+                <span class="material-symbols-outlined text-[48px] text-slate-300" data-icon="account_tree" aria-hidden="true"></span>
+                <div class="max-w-sm space-y-1">
+                  <p class="font-bold text-sm text-on-surface" data-i18n="graph_empty_title">Chưa có sơ đồ để hiển thị</p>
+                  <p class="text-xs" data-i18n="graph_empty_desc">Tải tệp PDF lên ở mục "Quét tệp PDF" trước để xem sơ đồ cấu trúc các đối tượng trong tài liệu.</p>
+                </div>
+                <button type="button" data-switch-tab="scan" class="pointer-events-auto px-4 py-2 rounded-lg text-xs font-semibold bg-primary-container text-white shadow-xs hover:bg-primary transition active:scale-95" data-i18n="graph_back_scan">
+                  Quay lại Quét tệp PDF
+                </button>
+              </div>
+
+              <div id="vis-threat-empty-state" hidden class="hidden absolute inset-0 z-10 flex items-center justify-center p-5 sm:p-8 pt-16 pointer-events-none">
+                <div class="pointer-events-auto max-w-md w-full rounded-2xl p-5 sm:p-6 text-center space-y-3 bg-white border border-slate-200 neu-raised-tile">
+                  <div class="mx-auto w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200/80 text-tertiary flex items-center justify-center neu-icon-well">
+                    <span class="material-symbols-outlined text-[26px]" data-icon="verified_user" aria-hidden="true"></span>
                   </div>
-                  <button type="button" data-switch-tab="scan" class="px-4 py-2 rounded-lg text-xs font-semibold bg-primary-container text-white shadow-xs hover:bg-primary transition active:scale-95" data-i18n="graph_back_scan">
-                    Quay lại Quét tệp PDF
+                  <div class="space-y-1">
+                    <h3 id="vis-threat-empty-title" class="font-bold text-sm sm:text-base text-on-surface" data-i18n="graph_no_threat_branch_title">Không có nhánh đồ thị nguy hiểm</h3>
+                    <p id="vis-threat-empty-desc" class="text-xs text-on-surface-variant leading-relaxed" data-i18n="graph_no_threat_branch_desc">Tài liệu này không ghi nhận nhánh kích hoạt tự động, mã kịch bản hay liên kết đáng ngờ nào trên sơ đồ cấu trúc.</p>
+                  </div>
+                  <button type="button" id="btn-graph-show-all-branches" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-on-surface border border-slate-200 transition active:scale-95 neu-raised-control">
+                    <span class="material-symbols-outlined text-[15px] text-primary-container" data-icon="visibility" aria-hidden="true"></span>
+                    <span data-i18n="graph_show_all_branches_btn">Tắt bộ lọc nhánh nguy hiểm</span>
                   </button>
                 </div>
               </div>
