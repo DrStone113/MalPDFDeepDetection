@@ -1,4 +1,5 @@
 export const appState = {
+  lang: "vi",
   currentScanResult: null,
   currentCDRAudit: null,
   selectedGraphNode: null,
@@ -19,6 +20,14 @@ export const appState = {
   disarmingScans: new Set(),
   unconfirmedCDR: new Map(),
   visualDiffCache: new Map(),
+  lastHealthData: null,
+  lastJobsList: null,
+  lastMailInspection: null,
+  lastMailHistory: null,
+  lastSiemData: null,
+  lastQuarantineList: null,
+  lastAblationResult: null,
+  liveOverlayState: null,
 };
 
 const assetPaths = new Set([
@@ -150,7 +159,7 @@ export function loadOptionalScript(src) {
         () => {
           optionalScripts.delete(key);
           script.remove();
-          reject(new Error("Không tải được tài nguyên giao diện"));
+          reject(new Error(appState.lang === "en" ? "Failed to load UI asset" : "Không tải được tài nguyên giao diện"));
         },
         { once: true },
       );
@@ -213,7 +222,7 @@ export function showToast(message, type = "info", duration = 3500) {
     {
       type: "button",
       class: "text-outline hover:text-on-surface shrink-0 toast-close",
-      "aria-label": "Đóng thông báo",
+      "aria-label": appState.lang === "en" ? "Close notification" : "Đóng thông báo",
     },
     icon("close", "text-[16px]"),
   );
@@ -320,27 +329,28 @@ export function showToast(message, type = "info", duration = 3500) {
 const copyTimers = new WeakMap();
 
 export async function copyText(elementId, btnElement = null) {
+  const en = appState.lang === "en";
   const text = document.getElementById(elementId)?.textContent.trim();
   if (!text || text === "--") {
-    showToast("Chưa có mã SHA-256 để sao chép.", "info");
+    showToast(en ? "No SHA-256 hash available to copy." : "Chưa có mã SHA-256 để sao chép.", "info");
     return;
   }
   try {
     await navigator.clipboard.writeText(text);
   } catch {
-    showToast("Không sao chép được mã SHA-256.", "error");
+    showToast(en ? "Could not copy SHA-256 hash." : "Không sao chép được mã SHA-256.", "error");
     return;
   }
-  showToast("Đã sao chép mã SHA-256: " + text.slice(0, 20) + "…", "success");
+  showToast((en ? "Copied SHA-256: " : "Đã sao chép mã SHA-256: ") + text.slice(0, 20) + "…", "success");
   if (!btnElement) return;
   const previous = copyTimers.get(btnElement);
   clearTimeout(previous?.timer);
   const children = previous?.children ?? Array.from(btnElement.childNodes);
   btnElement.classList.add("copy-confirmed");
-  btnElement.replaceChildren(icon("check", "text-[13px]"), " Đã chép");
+  btnElement.replaceChildren(icon("check", "text-[13px]"), en ? " Copied" : " Đã chép");
   const timer = setTimeout(() => {
     btnElement.classList.remove("copy-confirmed");
-    btnElement.replaceChildren(...children);
+    btnElement.replaceChildren(appState.lang === "en" ? "Copy" : "Sao chép");
     copyTimers.delete(btnElement);
   }, 1800);
   copyTimers.set(btnElement, { timer, children });
@@ -416,32 +426,103 @@ export const _API_ERROR_VI = {
   "Ablation rescoring unavailable": "Chưa thể chấm điểm lại cho phép thử này.",
 };
 
+export const _API_ERROR_EN = {
+  empty_upload: "Uploaded file is empty.",
+  empty_eml_upload: "Uploaded email file is empty.",
+  invalid_scan_upload_gzip: "Compressed upload payload is corrupted or invalid.",
+  unsupported_scan_upload_encoding: "Unsupported upload content encoding.",
+  size_limit_exceeded: "File exceeds the maximum allowed upload size.",
+  not_a_pdf_missing_header: "File does not contain a valid PDF header (%PDF-).",
+  pdf_parse_failed: "Unable to parse PDF structure (file may be corrupted or password-protected).",
+  scan_job_not_found: "Scan session not found (it may have expired).",
+  no_document_staged_upload_first: "No active PDF document is open; upload a PDF first.",
+  question_empty: "Please enter a question.",
+  question_too_long: "Question exceeds the maximum allowed length.",
+  no_scan_data_for_ai_analysis: "No scan data available for AI analysis.",
+  cloud_ai_unavailable: "Cloud AI is currently unavailable on this server.",
+  no_sanitized_output_run_disarm_first: "No sanitized output yet; run CDR Disarm first.",
+  eml_job_not_found: "Email inspection job not found.",
+  email_held_for_review: "Email contains an unverified attachment and is held from download.",
+  quarantine_item_not_found: "Item not found in the quarantine vault.",
+  no_scan_result_available: "No scan result available to export.",
+  cdr_resource_traversal_limit:
+    "Document resource structure is too large or deeply nested, exceeding the safe CDR traversal limit.",
+  cdr_action_traversal_limit: "PDF action graph exceeded the safe traversal limit during CDR.",
+  cdr_preserved_navigation_verification_failed:
+    "Preserved navigation destination could not be verified after CDR; output blocked.",
+  cdr_password_protected_requires_quarantine:
+    "PDF is password-protected and requires quarantine or its password before CDR sanitization.",
+  cdr_active_key_verification_failed: "Post-CDR check still found active triggers; output blocked.",
+  cdr_page_content_or_resources_changed: "Page contents or resources changed unexpectedly; output blocked.",
+  cdr_visual_similarity_degraded: "Post-CDR visual page layout diverged from the original; output blocked.",
+  cdr_extracted_text_changed: "Post-CDR extracted text diverged from original; output blocked.",
+  cdr_output_requires_quarantine:
+    "Sanitized output still triggered safety checks and was routed to quarantine instead of download.",
+  invalid_disarm_mode: "Invalid CDR sanitization mode.",
+  ssim_requires_matching_nonempty_images: "Unable to compare rendered page images before and after CDR.",
+  browser_session_capacity_reached:
+    "Server reached its concurrent browser session limit. Please retry in a few minutes.",
+  browser_session_context_required: "Could not initialize browser session context. Please reload the page.",
+  ablation_target_not_observed: "This component is not present as an excisable key.",
+  "Trained model weights unavailable": "Scoring model weights are not available on the server.",
+  "ONNX model weights unavailable": "ONNX model weights are not available on the server.",
+  "Ablation unavailable: training feature contract unverified":
+    "Counterfactual ablation is unavailable because the feature contract is unverified.",
+  "Ablation rescoring unavailable": "Unable to rescore this ablation test.",
+};
+
 export function _formatApiErrorVi(status, detail) {
+  const en = appState.lang === "en";
   const clean = String(detail || "").trim();
-  if (clean && _API_ERROR_VI[clean]) return _API_ERROR_VI[clean];
-  if (status === 404) return "Phiên làm việc đã hết hạn hoặc không tìm thấy dữ liệu. Hãy tải tệp lại.";
-  if (status === 403) return "Yêu cầu bị từ chối vì không đúng nguồn truy cập hợp lệ.";
-  if (status === 502 || status === 504) return "Máy chủ phản hồi quá thời gian chờ. Vui lòng thử lại.";
-  return clean || `Mã lỗi ${status}`;
+  const table = en ? _API_ERROR_EN : _API_ERROR_VI;
+  if (clean && table[clean]) return table[clean];
+  if (status === 404) {
+    return en
+      ? "Session expired or data not found. Please upload the file again."
+      : "Phiên làm việc đã hết hạn hoặc không tìm thấy dữ liệu. Hãy tải tệp lại.";
+  }
+  if (status === 403) {
+    return en
+      ? "Request rejected due to an invalid access origin."
+      : "Yêu cầu bị từ chối vì không đúng nguồn truy cập hợp lệ.";
+  }
+  if (status === 502 || status === 504) {
+    return en
+      ? "Server timed out while processing the request. Please try again."
+      : "Máy chủ phản hồi quá thời gian chờ. Vui lòng thử lại.";
+  }
+  return clean || (en ? `Error code ${status}` : `Mã lỗi ${status}`);
 }
 
 export function _formatScanErrorVi(status, detail) {
+  const en = appState.lang === "en";
   if (detail === "invalid_scan_upload_gzip" || detail === "unsupported_scan_upload_encoding") {
-    return "Máy chủ không đọc được tệp đã nén khi gửi. Hãy thử kiểm tra lại.";
+    return en
+      ? "Server could not decode the compressed upload. Please scan again."
+      : "Máy chủ không đọc được tệp đã nén khi gửi. Hãy thử kiểm tra lại.";
   }
   if (status === 413 || detail === "size_limit_exceeded") {
-    return detail === "size_limit_exceeded" && appState.maxUploadBytes
-      ? `Tệp vượt quá giới hạn tải lên (${formatBytesVi(appState.maxUploadBytes)}).`
+    if (detail === "size_limit_exceeded" && appState.maxUploadBytes) {
+      return en
+        ? `File exceeds the upload limit (${formatBytesVi(appState.maxUploadBytes)}).`
+        : `Tệp vượt quá giới hạn tải lên (${formatBytesVi(appState.maxUploadBytes)}).`;
+    }
+    return en
+      ? "Server rejected the file because it exceeds the upload size limit."
       : "Máy chủ từ chối vì tệp vượt quá giới hạn tải lên.";
   }
   if (status === 415 || detail === "not_a_pdf_missing_header") {
-    return "Tệp không có phần mở đầu PDF (%PDF-).";
+    return en ? "File does not contain a valid PDF header (%PDF-)." : "Tệp không có phần mở đầu PDF (%PDF-).";
   }
   if (detail === "pdf_parse_failed") {
-    return "Không đọc được cấu trúc PDF (tệp bị hỏng hoặc được bảo vệ bằng mật khẩu).";
+    return en
+      ? "Unable to read PDF structure (file is corrupted or password-protected)."
+      : "Không đọc được cấu trúc PDF (tệp bị hỏng hoặc được bảo vệ bằng mật khẩu).";
   }
   if (status === 502 || status === 504) {
-    return "Máy chủ phản hồi quá thời gian chờ khi xử lý tệp lớn. Vui lòng thử lại.";
+    return en
+      ? "Server timed out while analyzing a large file. Please try again."
+      : "Máy chủ phản hồi quá thời gian chờ khi xử lý tệp lớn. Vui lòng thử lại.";
   }
   return _formatApiErrorVi(status, detail);
 }
@@ -465,17 +546,51 @@ export const _INDICATOR_VI = {
   document_write_exec: "Ghi nội dung qua document.write()",
 };
 
+export const _INDICATOR_EN = {
+  unescape_decode: "%u string decoding (unescape)",
+  from_char_code: "Character code assembly (String.fromCharCode)",
+  heap_spray_pattern: "UTF-16 escape sequence (%uXXXX)",
+  long_hex_sequence: "Long hex byte sequence (\\xNN)",
+  util_printf_overflow: "util.printf() call",
+  eval_exec: "Dynamic code evaluation (eval)",
+  app_doc_payload: "PDF viewer API call (app/doc)",
+  document_write_exec: "DOM write via document.write()",
+  function_constructor_exec: "Dynamic Function() constructor",
+  base64_atob_call: "Base64 decode (atob)",
+  prototype_constructor_exec: "Prototype constructor invocation",
+  metadata_payload_staging: "Document metadata staging (this.info)",
+  dynamic_bracket_exec: "Dynamic global property lookup",
+};
+
 export function _confidenceVi(conf) {
+  const en = appState.lang === "en";
   const upper = String(conf || "").toUpperCase();
-  if (upper === "HIGH") return "Cao";
-  if (upper === "MEDIUM") return "Trung bình";
-  if (upper === "LOW") return "Thấp";
+  if (upper === "HIGH") return en ? "High" : "Cao";
+  if (upper === "MEDIUM") return en ? "Medium" : "Trung bình";
+  if (upper === "LOW") return en ? "Low" : "Thấp";
   return "--";
 }
 
 export function _cleanEvidenceTextVi(rawText) {
   const s = String(rawText || "");
   if (!s) return "";
+  if (appState.lang === "en") {
+    return s
+      .replace(/➔/g, "→")
+      .replace(/\(unescape_percent_decode\)/gi, "(%u / unescape decode)")
+      .replace(/unescape_percent_decode/gi, "%u / unescape decode")
+      .replace(/\(fromCharCode_decode\)/gi, "(String.fromCharCode assembly)")
+      .replace(/fromCharCode_decode/gi, "String.fromCharCode assembly")
+      .replace(/\(hex_escape_decode\)/gi, "(hex escape \\xNN)")
+      .replace(/hex_escape_decode/gi, "hex escape \\xNN")
+      .replace(/\(unicode_escape_decode\)/gi, "(Unicode escape \\uNNNN)")
+      .replace(/unicode_escape_decode/gi, "Unicode escape \\uNNNN")
+      .replace(/\(string_concat_fold\)/gi, "(fragmented string concatenation)")
+      .replace(/string_concat_fold/gi, "fragmented string concatenation")
+      .replace(/\beval_exec\b/gi, "eval() call")
+      .replace(/\bunescape_decode\b/gi, "unescape() call")
+      .replace(/\bfrom_char_code\b/gi, "String.fromCharCode() call");
+  }
   return s
     .replace(/➔/g, "→")
     .replace(/\(unescape_percent_decode\)/gi, "(giải mã %u / unescape)")
@@ -503,8 +618,9 @@ export function _cleanEvidenceTextVi(rawText) {
 }
 
 export function _formatReadableCodeSnippet(rawSnippet) {
+  const en = appState.lang === "en";
   const s = String(rawSnippet || "").trim();
-  if (!s) return "Chưa trích xuất được nội dung đoạn mã.";
+  if (!s) return en ? "No script content extracted." : "Chưa trích xuất được nội dung đoạn mã.";
   const lines = s.split(/\r?\n/);
   const formattedSections = lines
     .map((line) => {
@@ -515,10 +631,12 @@ export function _formatReadableCodeSnippet(rawSnippet) {
       const deobMatch = cleanLine.match(/^\[DEOBFUSCATED\s*\(([^)]+)\)\]:\s*(.*)$/i);
       const rawMatch = cleanLine.match(/^\[RAW\]:\s*(.*)$/i);
       if (deobMatch) {
-        header = `// Bản đã giải mã tự động (${_cleanEvidenceTextVi(deobMatch[1])}):`;
+        header = en
+          ? `// Automatically deobfuscated (${_cleanEvidenceTextVi(deobMatch[1])}):`
+          : `// Bản đã giải mã tự động (${_cleanEvidenceTextVi(deobMatch[1])}):`;
         body = deobMatch[2];
       } else if (rawMatch) {
-        header = `// Mã gốc trong tệp PDF:`;
+        header = en ? "// Raw script in PDF:" : "// Mã gốc trong tệp PDF:";
         body = rawMatch[1];
       }
       const prettyBody = body
@@ -536,42 +654,74 @@ export function _formatReadableCodeSnippet(rawSnippet) {
 }
 
 export function _formatAttackPathStepVi(step, isMal = true) {
+  const en = appState.lang === "en";
   const s = String(step || "").trim();
-  if (!s) return "Thành phần PDF";
-  if (s.includes("Catalog") || s.includes("/Trailer/Root") || s === "catalog:root")
-    return "Khung gốc tài liệu (/Catalog)";
-  if (s.includes("Pages") || s === "pages:root") return "Danh sách trang (/Pages)";
+  if (!s) return en ? "PDF Component" : "Thành phần PDF";
+  if (s.includes("Catalog") || s.includes("/Trailer/Root") || s === "catalog:root") {
+    return en ? "Document Root (/Catalog)" : "Khung gốc tài liệu (/Catalog)";
+  }
+  if (s.includes("Pages") || s === "pages:root") return en ? "Page Tree (/Pages)" : "Danh sách trang (/Pages)";
   if (s.startsWith("Page (")) {
     const m = s.match(/Kids\[(\d+)\]/i) || s.match(/\((\d+)\)/);
+    if (en) return m ? `Document Page #${Number(m[1]) + 1}` : "Document Page";
     return m ? `Trang tài liệu số ${Number(m[1]) + 1}` : "Trang tài liệu";
   }
-  if (s.includes("action:open_action/JS") || s.includes("script:action:open_action"))
-    return "Mã JavaScript tại /OpenAction → /JS";
-  if (s.includes("action:aa/JS") || s.includes("script:action:aa")) return "Mã JavaScript tại /AA → /JS";
-  if (s.includes("/Names/JavaScript") || s.includes("names_js")) return "Danh mục JavaScript (/Names/JavaScript)";
-  if (s.includes("/OpenAction") || s.includes("open_action")) return "Hành động khi mở (/OpenAction)";
-  if (s.includes("/Catalog/AA") || s.includes("Action (/AA)") || s === "action:aa")
-    return isMal ? "Hành động tự động (/AA)" : "Thiết lập sự kiện (/AA)";
-  if (s.includes("Annot") || s.includes("annot_")) return "Vùng tương tác / Liên kết trên trang";
-  if (s.startsWith("Script (")) return _cleanEvidenceTextVi(s.replace("Script (", "Mã JavaScript ("));
-  if (s.startsWith("Action (")) return _cleanEvidenceTextVi(s.replace("Action (", "Hành động ("));
+  if (s.includes("action:open_action/JS") || s.includes("script:action:open_action")) {
+    return en ? "JavaScript at /OpenAction → /JS" : "Mã JavaScript tại /OpenAction → /JS";
+  }
+  if (s.includes("action:aa/JS") || s.includes("script:action:aa")) {
+    return en ? "JavaScript at /AA → /JS" : "Mã JavaScript tại /AA → /JS";
+  }
+  if (s.includes("/Names/JavaScript") || s.includes("names_js")) {
+    return en ? "JavaScript Name Tree (/Names/JavaScript)" : "Danh mục JavaScript (/Names/JavaScript)";
+  }
+  if (s.includes("/OpenAction") || s.includes("open_action")) {
+    return en ? "Auto-Open Action (/OpenAction)" : "Hành động khi mở (/OpenAction)";
+  }
+  if (s.includes("/Catalog/AA") || s.includes("Action (/AA)") || s === "action:aa") {
+    return en
+      ? isMal
+        ? "Additional Auto-Action (/AA)"
+        : "Event Action (/AA)"
+      : isMal
+        ? "Hành động tự động (/AA)"
+        : "Thiết lập sự kiện (/AA)";
+  }
+  if (s.includes("Annot") || s.includes("annot_")) {
+    return en ? "Page Annotation / Link (/Annot)" : "Vùng tương tác / Liên kết trên trang";
+  }
+  if (s.startsWith("Script (")) {
+    return en ? _cleanEvidenceTextVi(s) : _cleanEvidenceTextVi(s.replace("Script (", "Mã JavaScript ("));
+  }
+  if (s.startsWith("Action (")) {
+    return en ? _cleanEvidenceTextVi(s) : _cleanEvidenceTextVi(s.replace("Action (", "Hành động ("));
+  }
   return _cleanEvidenceTextVi(s);
 }
 export function scanAssessment(data) {
+  const en = appState.lang === "en";
   if (data.verdict === "MALICIOUS") {
     return {
       tone: "danger",
-      title: "Có cảnh báo mã độc",
-      guidance: "Đừng mở bản gốc. Nếu cần đọc tài liệu, hãy tạo bản đã làm sạch.",
+      code: "malicious",
+      title: en ? "Malware Warning Detected" : "Có cảnh báo mã độc",
+      guidance: en
+        ? "Do not open the original file. Create a sanitized copy via CDR if you need to read this document."
+        : "Đừng mở bản gốc. Nếu cần đọc tài liệu, hãy tạo bản đã làm sạch.",
     };
   }
-  const lockedGap = Boolean(data.forensic_dossier?.encryption_analysis?.password_locked);
+  const lockedGap = Boolean(
+    data.forensic_dossier?.encryption_analysis?.password_locked ||
+      data.forensic_dossier?.encryption_analysis?.is_password_locked,
+  );
   if (lockedGap) {
     return {
       tone: "caution",
-      title: "Tệp bị khóa mật khẩu — chưa kiểm tra được nội dung",
-      guidance:
-        "Tệp PDF được đặt mật khẩu nên chưa thể phân tích cấu trúc hay JavaScript bên trong. Đừng mở nếu chưa xác minh, hoặc nhập mật khẩu để quét sâu.",
+      code: "password_locked",
+      title: en ? "Password-Locked PDF — Content Uninspected" : "Tệp bị khóa mật khẩu — chưa kiểm tra được nội dung",
+      guidance: en
+        ? "This PDF is password-protected, so internal structure and JavaScript could not be inspected. Do not open without verifying the sender or rescanning with its password."
+        : "Tệp PDF được đặt mật khẩu nên chưa thể phân tích cấu trúc hay JavaScript bên trong. Đừng mở nếu chưa xác minh, hoặc nhập mật khẩu để quét sâu.",
     };
   }
   const taxonomy = data.threat_taxonomy ?? data.forensic_dossier?.threat_taxonomy;
@@ -579,8 +729,11 @@ export function scanAssessment(data) {
   if (heads?.some((head) => head.evidence_status === "observed")) {
     return {
       tone: "caution",
-      title: "Có dấu hiệu đáng ngờ",
-      guidance: "Tránh mở bản gốc. Nếu cần đọc tài liệu, hãy tạo bản đã làm sạch.",
+      code: "observed_caution",
+      title: en ? "Suspicious Indicators Observed" : "Có dấu hiệu đáng ngờ",
+      guidance: en
+        ? "Avoid opening the original file. Create a sanitized copy via CDR before viewing."
+        : "Tránh mở bản gốc. Nếu cần đọc tài liệu, hãy tạo bản đã làm sạch.",
     };
   }
   const detectedCount = taxonomy?.detected_count ?? 0;
@@ -598,15 +751,20 @@ export function scanAssessment(data) {
   if (!data.prediction_available || data.verdict !== "BENIGN" || data.is_ood !== false || !staticCheckClear) {
     return {
       tone: "caution",
-      title: "Cần lưu ý trước khi mở tệp",
-      guidance:
-        "Tạm thời đừng mở bản gốc. Hệ thống ghi nhận cấu trúc ít gặp hoặc tín hiệu chưa được xác minh. Cân nhắc làm sạch tệp trước khi đọc.",
+      code: "review_caution",
+      title: en ? "Review Recommended Before Opening" : "Cần lưu ý trước khi mở tệp",
+      guidance: en
+        ? "Hold off opening the original file. Uncommon structure or unverified signals were observed. Consider running CDR before viewing."
+        : "Tạm thời đừng mở bản gốc. Hệ thống ghi nhận cấu trúc ít gặp hoặc tín hiệu chưa được xác minh. Cân nhắc làm sạch tệp trước khi đọc.",
     };
   }
   return {
     tone: "clear",
-    title: "Chưa phát hiện dấu hiệu độc hại",
-    guidance: "Kết quả áp dụng cho các phép kiểm tra đã hoàn tất.",
+    code: "clear",
+    title: en ? "No Malicious Indicators Detected" : "Chưa phát hiện dấu hiệu độc hại",
+    guidance: en
+      ? "Result applies to the static and model checks completed for this file."
+      : "Kết quả áp dụng cho các phép kiểm tra đã hoàn tất.",
   };
 }
 export async function consumeCloudStream(response, onDelta, onReady) {
@@ -659,7 +817,16 @@ const MAIL_ACTION_LABELS = {
   PASSED: "Đã kiểm tra email",
 };
 
+const MAIL_ACTION_LABELS_EN = {
+  HELD_FOR_REVIEW: "Held for review",
+  QUARANTINED_PASSWORD_LOCKED: "Quarantined password-locked PDF",
+  QUARANTINED_ATTACHMENT: "Attachment quarantined",
+  DISARMED_AND_QUARANTINED: "Disarmed & original quarantined",
+  PASSED: "Email verified",
+};
+
 export function mailOutcome(data) {
+  const en = appState.lang === "en";
   const raw = data.action_taken || data.action;
   const action =
     data.unavailable_attachments > 0
@@ -670,27 +837,49 @@ export function mailOutcome(data) {
           ? "PASSED"
           : raw;
   const tone = action === "PASSED" ? "success" : "warning";
-  return { action, tone, label: MAIL_ACTION_LABELS[action] || "Chưa xác định trạng thái xử lý" };
+  const table = en ? MAIL_ACTION_LABELS_EN : MAIL_ACTION_LABELS;
+  return {
+    action,
+    tone,
+    label: table[action] || (en ? "Unknown processing status" : "Chưa xác định trạng thái xử lý"),
+  };
 }
 
 export function mailSenderOrSource(data) {
-  return data.source === "generated_from_pdf" ? "Tạo từ PDF" : data.sender_full || data.sender || "--";
+  if (data.source === "generated_from_pdf") return appState.lang === "en" ? "Generated from PDF" : "Tạo từ PDF";
+  return data.sender_full || data.sender || "--";
 }
 
 export function renderEMLInspectionResult(data) {
   if (!data) return;
+  const en = appState.lang === "en";
   const { action, tone, label } = mailOutcome(data);
   const attachments = Array.isArray(data.attachments) ? data.attachments : [];
   const sanitized = attachments.filter((attachment) => attachment.disarmed === true).length;
   const quarantined = attachments.filter((attachment) => attachment.quarantine_path && !attachment.disarmed).length;
   const details = [];
-  if (quarantined) details.push(`${quarantined} tệp bị cách ly, có thông báo thay thế`);
-  if (sanitized) details.push(`Đã làm sạch ${sanitized} tệp`);
+  if (quarantined) {
+    details.push(
+      en
+        ? `${quarantined} file(s) quarantined with replacement notice`
+        : `${quarantined} tệp bị cách ly, có thông báo thay thế`,
+    );
+  }
+  if (sanitized) details.push(en ? `${sanitized} file(s) sanitized` : `Đã làm sạch ${sanitized} tệp`);
   let result = details.join(". ") || label;
   if (action === "HELD_FOR_REVIEW") {
-    result = `Có tệp đính kèm chưa xác minh — cần kiểm tra thêm${details.length ? ". " + result : ""}`;
+    result = en
+      ? `Unverified attachment — manual review required${details.length ? ". " + result : ""}`
+      : `Có tệp đính kèm chưa xác minh — cần kiểm tra thêm${details.length ? ". " + result : ""}`;
   } else if (action === "PASSED") {
-    result = data.total_attachments > 0 ? "Không có tệp PDF vượt ngưỡng" : "Không có PDF đính kèm để kiểm tra";
+    result =
+      data.total_attachments > 0
+        ? en
+          ? "No PDF attachment exceeded threshold"
+          : "Không có tệp PDF vượt ngưỡng"
+        : en
+          ? "No PDF attachment to inspect"
+          : "Không có PDF đính kèm để kiểm tra";
   }
   const badgeCls =
     tone === "success"
@@ -702,7 +891,9 @@ export function renderEMLInspectionResult(data) {
     tabCard.classList.remove("hidden");
     document.getElementById("mail-tab-res-subject").textContent = data.subject || "--";
     document.getElementById("mail-tab-res-sender").textContent = mailSenderOrSource(data);
-    document.getElementById("mail-tab-res-attachments").textContent = `${data.total_attachments || 0} tệp đính kèm`;
+    document.getElementById("mail-tab-res-attachments").textContent = en
+      ? `${data.total_attachments || 0} attachment(s)`
+      : `${data.total_attachments || 0} tệp đính kèm`;
     const threatsEl = document.getElementById("mail-tab-res-threats");
     if (threatsEl) {
       threatsEl.textContent = result;

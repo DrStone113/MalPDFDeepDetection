@@ -8,6 +8,7 @@ import {
   showToast,
   syncGraphPopover,
 } from "./dashboard-core.js";
+import { isEn, t } from "./dashboard-i18n.js";
 
 let network = null;
 let physicsEnabled = true;
@@ -29,12 +30,13 @@ export function syncGraphNodeReadiness() {
   const ready = hasSelectedGraphNode();
   const unready = !ready && !btn.disabled;
   btn.classList.toggle("is-unready", unready);
+  const unreadyTitle = t("ablation_btn_unready");
   if (unready) {
     btn.setAttribute("aria-disabled", "true");
-    btn.title = "Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử";
+    btn.title = unreadyTitle;
   } else {
     btn.removeAttribute("aria-disabled");
-    if (btn.title === "Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử") btn.removeAttribute("title");
+    btn.removeAttribute("title");
   }
 }
 
@@ -137,6 +139,7 @@ export function _createTechnicalNodeSvgUri(nodeKind, badgeText = "") {
 }
 
 export function _describeGraphNodeVi(n) {
+  const en = isEn();
   const id = String(n.id || "");
   const kind = String(n.kind || "").toLowerCase();
   const snippet = String(n.snippet || "");
@@ -146,35 +149,38 @@ export function _describeGraphNodeVi(n) {
   const isUriLink = !n.is_threat_trigger && !n.is_threat && snippet.includes("/URI");
   const isThreat = Boolean(n.is_threat_trigger ?? n.is_threat);
 
-  let title = "Thành phần PDF";
+  let title = en ? "PDF Component" : "Thành phần PDF";
   let subtitle = id;
-  let shortLabel = "Thành phần PDF";
+  let shortLabel = en ? "PDF Component" : "Thành phần PDF";
   let badgeText = "PDF";
-  let roleVi = "Thành phần cấu trúc PDF";
-  let plainExplain = "Thành phần cấu trúc bên trong tệp PDF.";
+  let roleVi = en ? "PDF Structural Component" : "Thành phần cấu trúc PDF";
+  let plainExplain = en ? "Internal structural object inside the PDF file." : "Thành phần cấu trúc bên trong tệp PDF.";
   let nodeKind = "uri_link";
   let borderHex = "#0284C7";
   let nodeSize = 24;
   let pageIndex = null;
 
   if (kind === "catalog" || id === "catalog:root") {
-    title = "Đối tượng gốc tài liệu";
-    subtitle = "/Catalog • Điểm bắt đầu";
-    shortLabel = "Gốc PDF\n(/Catalog)";
-    badgeText = "GỐC";
-    roleVi = "Đối tượng gốc tài liệu (/Catalog)";
-    plainExplain =
-      "Điểm xuất phát khi trình đọc mở tệp PDF: từ đây dẫn tới danh sách trang và các khóa hành động nếu có.";
+    title = en ? "Document Root Object" : "Đối tượng gốc tài liệu";
+    subtitle = en ? "/Catalog • Entry point" : "/Catalog • Điểm bắt đầu";
+    shortLabel = en ? "PDF Root\n(/Catalog)" : "Gốc PDF\n(/Catalog)";
+    badgeText = en ? "ROOT" : "GỐC";
+    roleVi = en ? "Document Root (/Catalog)" : "Đối tượng gốc tài liệu (/Catalog)";
+    plainExplain = en
+      ? "Entry point read when a PDF viewer opens the document: links to the page tree and any configured action keys."
+      : "Điểm xuất phát khi trình đọc mở tệp PDF: từ đây dẫn tới danh sách trang và các khóa hành động nếu có.";
     nodeKind = "catalog";
     borderHex = "#0071E3";
     nodeSize = 35;
   } else if (kind === "pages" || id === "pages:root") {
-    title = "Danh sách các trang";
-    subtitle = "/Pages • Quản lý bố cục";
-    shortLabel = "Danh sách trang\n(/Pages)";
-    badgeText = "TRANG";
-    roleVi = "Cây danh mục trang (/Pages)";
-    plainExplain = "Thành phần chuẩn quản lý danh sách và thứ tự các trang trong tệp PDF.";
+    title = en ? "Page Tree" : "Danh sách các trang";
+    subtitle = en ? "/Pages • Layout tree" : "/Pages • Quản lý bố cục";
+    shortLabel = en ? "Page Tree\n(/Pages)" : "Danh sách trang\n(/Pages)";
+    badgeText = en ? "PAGES" : "TRANG";
+    roleVi = en ? "Page Tree (/Pages)" : "Cây danh mục trang (/Pages)";
+    plainExplain = en
+      ? "Standard PDF structure organizing page order and layout hierarchy."
+      : "Thành phần chuẩn quản lý danh sách và thứ tự các trang trong tệp PDF.";
     nodeKind = "pages";
     borderHex = "#334155";
     nodeSize = 30;
@@ -183,12 +189,14 @@ export function _describeGraphNodeVi(n) {
     const pIdx = pageIdxMatch ? parseInt(pageIdxMatch[1], 10) : 0;
     const pageNum = pIdx + 1;
     pageIndex = pIdx;
-    title = `Trang văn bản số ${pageNum}`;
-    subtitle = `/Page ${pageNum} • Trang hiển thị`;
-    shortLabel = `Trang ${pageNum}`;
-    badgeText = `T${pageNum}`;
-    roleVi = `Trang tài liệu số ${pageNum}`;
-    plainExplain = `Trang hiển thị số ${pageNum} của tài liệu PDF, nơi chứa chữ viết, hình ảnh và các chú thích hoặc liên kết.`;
+    title = en ? `Document Page #${pageNum}` : `Trang văn bản số ${pageNum}`;
+    subtitle = en ? `/Page ${pageNum} • Rendered page` : `/Page ${pageNum} • Trang hiển thị`;
+    shortLabel = en ? `Page ${pageNum}` : `Trang ${pageNum}`;
+    badgeText = en ? `P${pageNum}` : `T${pageNum}`;
+    roleVi = en ? `Document Page #${pageNum}` : `Trang tài liệu số ${pageNum}`;
+    plainExplain = en
+      ? `Page #${pageNum} of the PDF document holding text streams, images, and page annotations or links.`
+      : `Trang hiển thị số ${pageNum} của tài liệu PDF, nơi chứa chữ viết, hình ảnh và các chú thích hoặc liên kết.`;
     nodeKind = "page";
     borderHex = "#059669";
     nodeSize = 25;
@@ -197,13 +205,26 @@ export function _describeGraphNodeVi(n) {
     const pIdx = streamPageMatch ? parseInt(streamPageMatch[1], 10) : null;
     const pageNum = pIdx !== null ? pIdx + 1 : null;
     pageIndex = pIdx;
-    title = pageNum ? `Nội dung chữ & hình (Trang ${pageNum})` : "Luồng nội dung hiển thị";
+    title = pageNum
+      ? en
+        ? `Text & Image Content (Page ${pageNum})`
+        : `Nội dung chữ & hình (Trang ${pageNum})`
+      : en
+        ? "Visual Content Stream"
+        : "Luồng nội dung hiển thị";
     subtitle = "/Contents";
-    shortLabel = pageNum ? `Chữ & Hình\n(Trang ${pageNum})` : "Luồng chữ & hình";
-    badgeText = "CHỮ";
-    roleVi = "Luồng nội dung văn bản & hình ảnh (/Contents)";
-    plainExplain =
-      "Luồng dữ liệu chứa văn bản, phông chữ và hình ảnh hiển thị trên trang. Khi làm sạch tệp (CDR), phần nội dung này được giữ nguyên.";
+    shortLabel = pageNum
+      ? en
+        ? `Content\n(Page ${pageNum})`
+        : `Chữ & Hình\n(Trang ${pageNum})`
+      : en
+        ? "Content Stream"
+        : "Luồng chữ & hình";
+    badgeText = en ? "TEXT" : "CHỮ";
+    roleVi = en ? "Text & Image Content Stream (/Contents)" : "Luồng nội dung văn bản & hình ảnh (/Contents)";
+    plainExplain = en
+      ? "Content stream containing text, fonts, and images rendered on the page. In-place CDR preserves this stream intact."
+      : "Luồng dữ liệu chứa văn bản, phông chữ và hình ảnh hiển thị trên trang. Khi làm sạch tệp (CDR), phần nội dung này được giữ nguyên.";
     nodeKind = "stream";
     borderHex = "#D97706";
     nodeSize = 22;
@@ -213,12 +234,14 @@ export function _describeGraphNodeVi(n) {
     const pageNum = pIdx + 1;
     const annotNum = annotMatch ? parseInt(annotMatch[2], 10) + 1 : 1;
     pageIndex = pIdx;
-    title = `Chú thích / Liên kết #${annotNum}`;
-    subtitle = `Trên Trang ${pageNum} (/Annot)`;
-    shortLabel = `Chú thích #${annotNum}\n(Trang ${pageNum})`;
-    badgeText = "CH.THÍCH";
-    roleVi = "Vùng chú thích / Liên kết trên trang (/Annot)";
-    plainExplain = `Vùng chú thích số ${annotNum} đặt trên Trang ${pageNum}. Bản thân đối tượng chú thích này không tự thực thi mã.`;
+    title = en ? `Annotation / Link #${annotNum}` : `Chú thích / Liên kết #${annotNum}`;
+    subtitle = en ? `On Page ${pageNum} (/Annot)` : `Trên Trang ${pageNum} (/Annot)`;
+    shortLabel = en ? `Annot #${annotNum}\n(Page ${pageNum})` : `Chú thích #${annotNum}\n(Trang ${pageNum})`;
+    badgeText = en ? "ANNOT" : "CH.THÍCH";
+    roleVi = en ? "Page Annotation / Link (/Annot)" : "Vùng chú thích / Liên kết trên trang (/Annot)";
+    plainExplain = en
+      ? `Annotation #${annotNum} attached to Page ${pageNum}. The annotation wrapper itself does not auto-execute code.`
+      : `Vùng chú thích số ${annotNum} đặt trên Trang ${pageNum}. Bản thân đối tượng chú thích này không tự thực thi mã.`;
     nodeKind = "uri_link";
     borderHex = "#0284C7";
     nodeSize = 20;
@@ -227,85 +250,115 @@ export function _describeGraphNodeVi(n) {
     const pIdx = actAnnotMatch ? parseInt(actAnnotMatch[1], 10) : 0;
     pageIndex = pIdx;
     const uriMatch = snippet.match(/\/URI\s+([^\s>]+)/i);
-    const shortUri = uriMatch ? uriMatch[1].replace(/^https?:\/\//i, "").slice(0, 24) : "Đường dẫn web";
-    title = "Liên kết Web ngoài";
+    const shortUri = uriMatch
+      ? uriMatch[1].replace(/^https?:\/\//i, "").slice(0, 24)
+      : en
+        ? "External URL"
+        : "Đường dẫn web";
+    title = en ? "External Web Link" : "Liên kết Web ngoài";
     subtitle = `/URI • ${shortUri}`;
-    shortLabel = `Liên kết Web\n(Trang ${pIdx + 1})`;
+    shortLabel = en ? `Web Link\n(Page ${pIdx + 1})` : `Liên kết Web\n(Trang ${pIdx + 1})`;
     badgeText = "WEB";
-    roleVi = "Liên kết mở trang Web (/URI)";
-    plainExplain = "Liên kết mở trang web (/URI) gắn trên trang tài liệu.";
+    roleVi = en ? "External Web Hyperlink (/URI)" : "Liên kết mở trang Web (/URI)";
+    plainExplain = en
+      ? "External hyperlink (/URI) attached to a page annotation."
+      : "Liên kết mở trang web (/URI) gắn trên trang tài liệu.";
     nodeKind = "uri_link";
     borderHex = "#0284C7";
     nodeSize = 21;
   } else if (n.action_role === "destination") {
-    title = "Điều hướng khi mở tài liệu";
-    subtitle = "/OpenAction • Đích điều hướng";
-    shortLabel = "Điều hướng\n(/OpenAction)";
-    badgeText = "ĐÍCH";
-    roleVi = "Thiết lập khung nhìn trang khi mở (/OpenAction)";
-    plainExplain = "Chỉ thị điều hướng chọn trang hoặc khung nhìn khi mở tệp PDF.";
+    title = en ? "Open Navigation Destination" : "Điều hướng khi mở tài liệu";
+    subtitle = en ? "/OpenAction • Page destination" : "/OpenAction • Đích điều hướng";
+    shortLabel = en ? "Navigation\n(/OpenAction)" : "Điều hướng\n(/OpenAction)";
+    badgeText = en ? "DEST" : "ĐÍCH";
+    roleVi = en ? "Initial Page View Destination (/OpenAction)" : "Thiết lập khung nhìn trang khi mở (/OpenAction)";
+    plainExplain = en
+      ? "Benign navigation directive selecting a target page or zoom view when opening the PDF."
+      : "Chỉ thị điều hướng chọn trang hoặc khung nhìn khi mở tệp PDF.";
     nodeKind = "uri_link";
     borderHex = "#0284C7";
     nodeSize = 23;
   } else if ((kind === "action" || id.startsWith("action:")) && !isThreat) {
-    title = "Hành động PDF";
-    shortLabel = "Hành động PDF";
-    roleVi = "Hành động trong cấu trúc PDF";
-    plainExplain = "Phân tích tĩnh chưa ghi nhận dấu hiệu kích hoạt cần xem xét ở đối tượng này.";
+    title = en ? "PDF Action" : "Hành động PDF";
+    shortLabel = en ? "PDF Action" : "Hành động PDF";
+    roleVi = en ? "PDF Structural Action" : "Hành động trong cấu trúc PDF";
+    plainExplain = en
+      ? "Static analysis observed no suspicious trigger behavior on this action object."
+      : "Phân tích tĩnh chưa ghi nhận dấu hiệu kích hoạt cần xem xét ở đối tượng này.";
   } else if (kind === "action" || id.startsWith("action:")) {
     if (id.includes("open_action")) {
-      title = "Hành động tự chạy khi mở";
-      subtitle = "/OpenAction • Tự kích hoạt";
-      shortLabel = "Tự chạy khi mở\n(/OpenAction)";
-      plainExplain = "CHÚ Ý: Khóa /OpenAction cấu hình hành động tự động thực thi ngay khi người dùng mở tệp PDF.";
+      title = en ? "Auto-Open Action Trigger" : "Hành động tự chạy khi mở";
+      subtitle = en ? "/OpenAction • Auto-trigger" : "/OpenAction • Tự kích hoạt";
+      shortLabel = en ? "Auto-Open\n(/OpenAction)" : "Tự chạy khi mở\n(/OpenAction)";
+      plainExplain = en
+        ? "NOTICE: /OpenAction configures an automatic action triggered as soon as the PDF is opened."
+        : "CHÚ Ý: Khóa /OpenAction cấu hình hành động tự động thực thi ngay khi người dùng mở tệp PDF.";
     } else if (id.includes("aa")) {
-      title = "Hành động tự động";
-      subtitle = "/AA • Tự kích hoạt theo sự kiện";
-      shortLabel = "Tự động theo sự kiện\n(/AA)";
-      plainExplain =
-        "CHÚ Ý: Khóa /AA (Additional Actions) cài đặt hành động tự chạy theo sự kiện đóng, mở hoặc chuyển trang.";
+      title = en ? "Additional Event Trigger" : "Hành động tự động";
+      subtitle = en ? "/AA • Event-based trigger" : "/AA • Tự kích hoạt theo sự kiện";
+      shortLabel = en ? "Event Trigger\n(/AA)" : "Tự động theo sự kiện\n(/AA)";
+      plainExplain = en
+        ? "NOTICE: /AA (Additional Actions) configures automatic triggers on open, close, or page events."
+        : "CHÚ Ý: Khóa /AA (Additional Actions) cài đặt hành động tự chạy theo sự kiện đóng, mở hoặc chuyển trang.";
     } else {
-      title = "Hành động kích hoạt (/Action)";
-      subtitle = "/Action • Thực thi lệnh";
-      shortLabel = "Hành động (/Action)";
-      plainExplain = "Thành phần chứa chỉ thị kích hoạt hành vi tự động bên trong tệp PDF.";
+      title = en ? "Active Action Trigger (/Action)" : "Hành động kích hoạt (/Action)";
+      subtitle = en ? "/Action • Command trigger" : "/Action • Thực thi lệnh";
+      shortLabel = en ? "Action (/Action)" : "Hành động (/Action)";
+      plainExplain = en
+        ? "Object containing a directive configured to trigger automatic behavior inside the PDF."
+        : "Thành phần chứa chỉ thị kích hoạt hành vi tự động bên trong tệp PDF.";
     }
-    badgeText = "LỆNH";
-    roleVi = "Hành động tự động kích hoạt (/OpenAction / /AA)";
+    badgeText = en ? "ACT" : "LỆNH";
+    roleVi = en ? "Automatic Action Trigger (/OpenAction / /AA)" : "Hành động tự động kích hoạt (/OpenAction / /AA)";
     nodeKind = "threat_action";
     borderHex = "#DC2626";
     nodeSize = 33;
   } else if (kind === "js" || kind === "script" || id.startsWith("script:") || kind === "filespec") {
     if (id.includes("names_js")) {
-      title = "Danh mục kịch bản JavaScript";
-      subtitle = "/Names/JavaScript • Lưu trữ mã";
-      shortLabel = "Danh mục JS\n(/Names/JS)";
-      plainExplain = "CHÚ Ý: Danh mục lưu trữ các đoạn mã JavaScript bên trong cấu trúc tệp PDF.";
+      title = en ? "JavaScript Name Tree" : "Danh mục kịch bản JavaScript";
+      subtitle = en ? "/Names/JavaScript • Script catalog" : "/Names/JavaScript • Lưu trữ mã";
+      shortLabel = en ? "JS Catalog\n(/Names/JS)" : "Danh mục JS\n(/Names/JS)";
+      plainExplain = en
+        ? "NOTICE: Centralized PDF name tree storing embedded JavaScript blocks."
+        : "CHÚ Ý: Danh mục lưu trữ các đoạn mã JavaScript bên trong cấu trúc tệp PDF.";
     } else if (id.includes("open_action")) {
-      title = "JavaScript nhúng";
-      subtitle = "Chạy tự động qua /OpenAction";
-      shortLabel = "JavaScript nhúng\n(Qua /OpenAction)";
-      plainExplain =
-        "CHÚ Ý: Trình phân tích ghi nhận JavaScript gắn với hành động tự chạy khi mở tài liệu (/OpenAction).";
+      title = en ? "Embedded JavaScript" : "JavaScript nhúng";
+      subtitle = en ? "Referenced by /OpenAction" : "Chạy tự động qua /OpenAction";
+      shortLabel = en ? "Embedded JS\n(via /OpenAction)" : "JavaScript nhúng\n(Qua /OpenAction)";
+      plainExplain = en
+        ? "NOTICE: Static analysis observed a JavaScript payload referenced by the document /OpenAction trigger."
+        : "CHÚ Ý: Trình phân tích ghi nhận JavaScript gắn với hành động tự chạy khi mở tài liệu (/OpenAction).";
     } else if (id.includes("aa")) {
-      title = "JavaScript nhúng";
-      subtitle = "Chạy tự động qua /AA";
-      shortLabel = "JavaScript nhúng\n(Qua /AA)";
-      plainExplain = "CHÚ Ý: Trình phân tích ghi nhận JavaScript gắn với sự kiện tự động (/AA) khi thao tác với trang.";
+      title = en ? "Embedded JavaScript" : "JavaScript nhúng";
+      subtitle = en ? "Referenced by /AA" : "Chạy tự động qua /AA";
+      shortLabel = en ? "Embedded JS\n(via /AA)" : "JavaScript nhúng\n(Qua /AA)";
+      plainExplain = en
+        ? "NOTICE: Static analysis observed JavaScript linked to an automatic /AA event trigger."
+        : "CHÚ Ý: Trình phân tích ghi nhận JavaScript gắn với sự kiện tự động (/AA) khi thao tác với trang.";
     } else if (kind === "filespec" || id.includes("embedded")) {
-      title = "Tệp đính kèm nhúng";
-      subtitle = "/EmbeddedFiles • Tệp nhúng";
-      shortLabel = "Tệp nhúng\n(/EmbeddedFiles)";
-      plainExplain = "CHÚ Ý: Tệp đính kèm nhúng bên trong cấu trúc tài liệu PDF.";
+      title = en ? "Embedded File Attachment" : "Tệp đính kèm nhúng";
+      subtitle = en ? "/EmbeddedFiles • Embedded payload" : "/EmbeddedFiles • Tệp nhúng";
+      shortLabel = en ? "Embedded File\n(/EmbeddedFiles)" : "Tệp nhúng\n(/EmbeddedFiles)";
+      plainExplain = en
+        ? "NOTICE: Secondary file embedded inside the PDF structure."
+        : "CHÚ Ý: Tệp đính kèm nhúng bên trong cấu trúc tài liệu PDF.";
     } else {
-      title = "Mã JavaScript nhúng";
-      subtitle = "JavaScript trong tệp PDF";
-      shortLabel = "JavaScript nhúng\n(/JS)";
-      plainExplain = "CHÚ Ý: Đoạn mã JavaScript nhúng bên trong đối tượng của tệp PDF.";
+      title = en ? "Embedded JavaScript" : "Mã JavaScript nhúng";
+      subtitle = en ? "JavaScript inside PDF" : "JavaScript trong tệp PDF";
+      shortLabel = en ? "Embedded JS\n(/JS)" : "JavaScript nhúng\n(/JS)";
+      plainExplain = en
+        ? "NOTICE: JavaScript code block embedded inside a PDF object."
+        : "CHÚ Ý: Đoạn mã JavaScript nhúng bên trong đối tượng của tệp PDF.";
     }
     const isEmbeddedFileNode = kind === "filespec" || id.includes("embedded");
-    badgeText = isEmbeddedFileNode ? "ĐÍNH KÈM" : "MÃ JS";
-    roleVi = isEmbeddedFileNode ? "Tệp đính kèm nhúng (/EmbeddedFiles)" : "Đoạn mã JavaScript nhúng (/JS)";
+    badgeText = isEmbeddedFileNode ? (en ? "FILE" : "ĐÍNH KÈM") : en ? "JS" : "MÃ JS";
+    roleVi = isEmbeddedFileNode
+      ? en
+        ? "Embedded File Attachment (/EmbeddedFiles)"
+        : "Tệp đính kèm nhúng (/EmbeddedFiles)"
+      : en
+        ? "Embedded JavaScript (/JS)"
+        : "Đoạn mã JavaScript nhúng (/JS)";
     nodeKind = "threat_script";
     borderHex = "#BE123C";
     nodeSize = 34;
@@ -313,12 +366,15 @@ export function _describeGraphNodeVi(n) {
 
   const isAblated = appState.ablatedGraphNodeIds?.has(id);
   if (isAblated) {
-    title = `Đã gỡ thử: ${title}`;
-    subtitle = `${subtitle} • Đã gỡ thử trên bản sao`;
-    shortLabel = `Đã gỡ thử\n${shortLabel.split("\n").pop() || id}`;
-    badgeText = "ĐÃ GỠ";
-    plainExplain =
-      "Thành phần này đã được gỡ thử trên bản sao nhị phân. Hãy đối chiếu kết quả mô hình bên dưới để xem mức thay đổi điểm.";
+    title = en ? `Ablated: ${title}` : `Đã gỡ thử: ${title}`;
+    subtitle = en ? `${subtitle} • Excised on test copy` : `${subtitle} • Đã gỡ thử trên bản sao`;
+    shortLabel = en
+      ? `Ablated\n${shortLabel.split("\n").pop() || id}`
+      : `Đã gỡ thử\n${shortLabel.split("\n").pop() || id}`;
+    badgeText = en ? "CUT" : "ĐÃ GỠ";
+    plainExplain = en
+      ? "This object was removed on an isolated copy during counterfactual ablation. Check the score delta below."
+      : "Thành phần này đã được gỡ thử trên bản sao nhị phân. Hãy đối chiếu kết quả mô hình bên dưới để xem mức thay đổi điểm.";
     nodeKind = "ablated";
     borderHex = "#64748B";
   }
@@ -360,6 +416,7 @@ export function _describeGraphNodeVi(n) {
 }
 
 function _renderGraphFlowSummaryBar(mappedNodes) {
+  const en = isEn();
   const stepsEl = document.getElementById("graph-flow-steps");
   const badgeEl = document.getElementById("graph-flow-summary-badge");
   const barEl = document.getElementById("graph-flow-summary-bar");
@@ -370,13 +427,17 @@ function _renderGraphFlowSummaryBar(mappedNodes) {
   const streamNodes = mappedNodes.filter((n) => n.rawMeta && n.rawMeta.kind === "stream");
 
   barEl.className = "mb-3 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 neu-well";
-  badgeEl.textContent = `${pageNodes.length} nút trang · ${streamNodes.length} nút nội dung · ${threatNodes.length} đối tượng có dấu hiệu tĩnh`;
+  badgeEl.textContent = en
+    ? `${pageNodes.length} page node(s) · ${streamNodes.length} content stream(s) · ${threatNodes.length} flagged object(s)`
+    : `${pageNodes.length} nút trang · ${streamNodes.length} nút nội dung · ${threatNodes.length} đối tượng có dấu hiệu tĩnh`;
   badgeEl.className = "text-[11px] font-bold text-on-surface-variant";
   stepsEl.replaceChildren();
   if (threatNodes.length === 0) {
     const emptyNote = document.createElement("span");
     emptyNote.className = "text-xs text-on-surface-variant";
-    emptyNote.textContent = "Không ghi nhận đối tượng kích hoạt hay JavaScript trong sơ đồ.";
+    emptyNote.textContent = en
+      ? "No active trigger or JavaScript objects were observed in this graph."
+      : "Không ghi nhận đối tượng kích hoạt hay JavaScript trong sơ đồ.";
     stepsEl.appendChild(emptyNote);
   } else {
     for (const node of threatNodes) {
@@ -448,6 +509,7 @@ export function wireGraphControls() {
 }
 
 function _syncGraphControlsUI() {
+  const en = isEn();
   const isHierarchical = graphLayoutMode === "hierarchical";
   const btnNet = document.getElementById("btn-graph-mode-network");
   const btnTree = document.getElementById("btn-graph-mode-tree");
@@ -471,10 +533,7 @@ function _syncGraphControlsUI() {
     compactBtn.className = graphCompactPages ? rowBlue : rowIdle;
     compactBtn.setAttribute("aria-checked", graphCompactPages ? "true" : "false");
   }
-  if (compactLbl)
-    compactLbl.textContent = graphCompactPages
-      ? "Đang bật · Thu gọn khi nhiều trang"
-      : "Đang tắt · Hiện đủ tất cả trang";
+  if (compactLbl) compactLbl.textContent = t(graphCompactPages ? "graph_compact_on" : "graph_compact_off");
   if (compactTrack) compactTrack.className = graphCompactPages ? "graph-switch-track is-on" : "graph-switch-track";
 
   const threatBtn = document.getElementById("btn-graph-filter-threat");
@@ -484,10 +543,7 @@ function _syncGraphControlsUI() {
     threatBtn.className = graphThreatOnlyFilter ? rowDanger : rowIdle;
     threatBtn.setAttribute("aria-checked", graphThreatOnlyFilter ? "true" : "false");
   }
-  if (threatLbl)
-    threatLbl.textContent = graphThreatOnlyFilter
-      ? "Đang lọc · Chỉ hiện đối tượng có dấu hiệu"
-      : "Đang hiển thị tất cả thành phần";
+  if (threatLbl) threatLbl.textContent = t(graphThreatOnlyFilter ? "graph_threat_only" : "graph_threat_all");
   if (threatTrack)
     threatTrack.className = graphThreatOnlyFilter ? "graph-switch-track is-danger" : "graph-switch-track";
 
@@ -499,7 +555,13 @@ function _syncGraphControlsUI() {
     physicsBtn.setAttribute("aria-checked", physicsEnabled ? "true" : "false");
   }
   if (physicsLbl) {
-    physicsLbl.textContent = physicsEnabled ? "Độ nảy vật lý: Đang bật" : "Độ nảy vật lý: Đã cố định";
+    physicsLbl.textContent = en
+      ? physicsEnabled
+        ? "Physics: Enabled"
+        : "Physics: Paused"
+      : physicsEnabled
+        ? "Độ nảy vật lý: Đang bật"
+        : "Độ nảy vật lý: Đã cố định";
     physicsLbl.className = physicsEnabled
       ? "block text-[11px] text-tertiary truncate"
       : "block text-[11px] text-outline truncate";
@@ -508,13 +570,13 @@ function _syncGraphControlsUI() {
 
   const statusPill = document.getElementById("graph-toolbar-status-pill");
   if (statusPill) {
-    const layoutText = isHierarchical ? "Phân tầng" : "Mạng lưới";
+    const layoutText = t(isHierarchical ? "graph_mode_tree" : "graph_mode_network");
     if (graphThreatOnlyFilter) {
-      statusPill.textContent = `${layoutText} · Chỉ dấu hiệu tĩnh`;
+      statusPill.textContent = en ? `${layoutText} · Flagged only` : `${layoutText} · Chỉ dấu hiệu tĩnh`;
       statusPill.className =
         "px-1.5 py-0.5 rounded-md bg-red-50 text-error border border-red-200 text-[11px] font-bold whitespace-nowrap";
     } else if (!graphCompactPages) {
-      statusPill.textContent = `${layoutText} · Đủ trang`;
+      statusPill.textContent = en ? `${layoutText} · All pages` : `${layoutText} · Đủ trang`;
       statusPill.className =
         "px-1.5 py-0.5 rounded-md bg-blue-50 text-primary-container border border-blue-200/80 text-[11px] font-bold whitespace-nowrap";
     } else {
@@ -573,10 +635,26 @@ export function _startGraphCanvasAnimation() {
   }
   step();
 }
+function syncGraphLoadStatusLocale() {
+  const status = document.getElementById("graph-load-status");
+  if (!status) return;
+  if (appState.graphLoadState === "loading") {
+    status.textContent = isEn() ? "Loading structure graph…" : "Đang tải sơ đồ…";
+  } else if (appState.graphLoadState === "error") {
+    status.textContent = isEn()
+      ? "Failed to load structure graph. Click the Structure Graph tab again to retry."
+      : "Không tải được sơ đồ. Bấm lại tab Sơ đồ cấu trúc để thử lại.";
+  } else {
+    status.textContent = "";
+  }
+}
+
 export function showCurrentGraph() {
   const data = appState.currentScanResult;
   if (!data) return;
   if (!appState.dagGraphDirty) {
+    appState.graphLoadState = "idle";
+    syncGraphLoadStatusLocale();
     _startGraphCanvasAnimation();
     requestAnimationFrame(() => {
       if (appState.activeTab === "graph") network?.fit();
@@ -584,8 +662,8 @@ export function showCurrentGraph() {
     return;
   }
   if (graphRender?.data === data) return graphRender.task;
-  const status = document.getElementById("graph-load-status");
-  status.textContent = "Đang tải sơ đồ…";
+  appState.graphLoadState = "loading";
+  syncGraphLoadStatusLocale();
   const task = (async () => {
     try {
       await loadOptionalScript("/assets/vis-network-10.1.5.min.js");
@@ -593,10 +671,13 @@ export function showCurrentGraph() {
       if (appState.activeTab !== "graph" || appState.currentScanResult !== data) return;
       initDAGGraph(data);
       appState.dagGraphDirty = false;
-      status.textContent = "";
+      appState.graphLoadState = "idle";
+      syncGraphLoadStatusLocale();
     } catch {
-      if (appState.currentScanResult === data)
-        status.textContent = "Không tải được sơ đồ. Bấm lại tab Sơ đồ cấu trúc để thử lại.";
+      if (appState.currentScanResult === data) {
+        appState.graphLoadState = "error";
+        syncGraphLoadStatusLocale();
+      }
     } finally {
       if (graphRender?.data === data) graphRender = null;
     }
@@ -694,18 +775,39 @@ export function initDAGGraph(data) {
       });
 
       if (clusteredPageCount > 0) {
+        const en = isEn();
         hiddenPageNums.sort((a, b) => a - b);
         const firstHidden = hiddenPageNums[0] || 4;
         const lastHidden = hiddenPageNums[hiddenPageNums.length - 1] || pageItems.length;
-        const rangeText = firstHidden === lastHidden ? `Trang ${firstHidden}` : `Trang ${firstHidden} → ${lastHidden}`;
-        const shortRangeText = firstHidden === lastHidden ? `Tr.${firstHidden}` : `Tr.${firstHidden} → ${lastHidden}`;
+        const rangeText = en
+          ? firstHidden === lastHidden
+            ? `Page ${firstHidden}`
+            : `Pages ${firstHidden} → ${lastHidden}`
+          : firstHidden === lastHidden
+            ? `Trang ${firstHidden}`
+            : `Trang ${firstHidden} → ${lastHidden}`;
+        const shortRangeText = en
+          ? firstHidden === lastHidden
+            ? `P.${firstHidden}`
+            : `P.${firstHidden}→${lastHidden}`
+          : firstHidden === lastHidden
+            ? `Tr.${firstHidden}`
+            : `Tr.${firstHidden} → ${lastHidden}`;
         const clusterDesc = {
-          title: `Cụm ${clusteredPageCount} trang văn bản được gộp`,
-          subtitle: `${rangeText} • Đã thu gọn để sơ đồ dễ quan sát`,
-          shortLabel: `+${clusteredPageCount} Trang khác\n(${shortRangeText})`,
+          title: en
+            ? `Cluster of ${clusteredPageCount} collapsed pages`
+            : `Cụm ${clusteredPageCount} trang văn bản được gộp`,
+          subtitle: en ? `${rangeText} • Collapsed for readability` : `${rangeText} • Đã thu gọn để sơ đồ dễ quan sát`,
+          shortLabel: en
+            ? `+${clusteredPageCount} More Pages\n(${shortRangeText})`
+            : `+${clusteredPageCount} Trang khác\n(${shortRangeText})`,
           badgeText: `+${clusteredPageCount}`,
-          roleVi: `Cụm ${clusteredPageCount} trang văn bản & ${clusteredStreamCount} luồng nội dung`,
-          plainExplain: `Tài liệu PDF này có ${pageItems.length} trang. Hệ thống đã gộp tạm ${clusteredPageCount} trang (${rangeText}) không chứa dấu hiệu kích hoạt vào nút này. Bạn có thể tắt "Thu gọn tệp nhiều trang" để hiển thị đủ ${allMapped.length} thành phần.`,
+          roleVi: en
+            ? `Cluster of ${clusteredPageCount} pages & ${clusteredStreamCount} content stream(s)`
+            : `Cụm ${clusteredPageCount} trang văn bản & ${clusteredStreamCount} luồng nội dung`,
+          plainExplain: en
+            ? `This PDF has ${pageItems.length} pages. ${clusteredPageCount} pages without active triggers (${rangeText}) were collapsed into this cluster. Disable "Compact multi-page tree" to inspect all ${allMapped.length} objects.`
+            : `Tài liệu PDF này có ${pageItems.length} trang. Hệ thống đã gộp tạm ${clusteredPageCount} trang (${rangeText}) không chứa dấu hiệu kích hoạt vào nút này. Bạn có thể tắt "Thu gọn tệp nhiều trang" để hiển thị đủ ${allMapped.length} thành phần.`,
           isThreat: false,
           isUriLink: false,
           isCluster: true,
@@ -744,7 +846,9 @@ export function initDAGGraph(data) {
             size_bytes: null,
             entropy: null,
             saliency: null,
-            snippet: `Đã gộp gọn ${clusteredPageCount} trang văn bản (Trang 4 -> Trang ${pageItems.length}) và ${clusteredStreamCount} luồng nội dung (/Contents).`,
+            snippet: en
+              ? `Collapsed ${clusteredPageCount} document pages (Page 4 -> Page ${pageItems.length}) and ${clusteredStreamCount} content streams (/Contents).`
+              : `Đã gộp gọn ${clusteredPageCount} trang văn bản (Trang 4 -> Trang ${pageItems.length}) và ${clusteredStreamCount} luồng nội dung (/Contents).`,
           },
           desc: clusterDesc,
         };
@@ -811,7 +915,9 @@ export function initDAGGraph(data) {
   currentVisibleEdges = edgesArray;
   document.getElementById("graph-node-count").textContent =
     currentMappedGraphNodes.length > nodesArray.length
-      ? `${nodesArray.length} (gộp từ ${currentMappedGraphNodes.length})`
+      ? isEn()
+        ? `${nodesArray.length} (from ${currentMappedGraphNodes.length})`
+        : `${nodesArray.length} (gộp từ ${currentMappedGraphNodes.length})`
       : `${nodesArray.length}`;
   document.getElementById("graph-edge-count").textContent = edgesArray.length;
 
@@ -955,8 +1061,19 @@ export function initDAGGraph(data) {
       const pos = positions[n.id];
       if (!pos) return;
       const bobY = pos.y - (n.size || 32) - 16 + Math.sin(now * 3.2 + idx) * 2.6;
+      const en = isEn();
       const tagText =
-        n.desc.nodeKind === "threat_action" ? "TỰ CHẠY" : n.desc.badgeText === "ĐÍNH KÈM" ? "ĐÍNH KÈM" : "MÃ JS";
+        n.desc.nodeKind === "threat_action"
+          ? en
+            ? "AUTO-RUN"
+            : "TỰ CHẠY"
+          : n.desc.badgeText === "ĐÍNH KÈM" || n.desc.badgeText === "FILE"
+            ? en
+              ? "EMBEDDED"
+              : "ĐÍNH KÈM"
+            : en
+              ? "JS CODE"
+              : "MÃ JS";
       ctx.save();
       ctx.font = "700 9.5px Inter, sans-serif";
       const tw = ctx.measureText(tagText).width + 14;
@@ -1011,16 +1128,20 @@ export function initDAGGraph(data) {
 }
 
 export function selectNodeForInspection(nodeObj, preserveAblationBox = false) {
+  const en = isEn();
   appState.selectedGraphNode = nodeObj;
   syncGraphNodeReadiness();
   const meta = nodeObj.rawMeta || nodeObj || {};
   const desc = nodeObj.desc || _describeGraphNodeVi(meta);
 
-  document.getElementById("graph-node-details").textContent =
-    `Đang xem: ${desc.title} (${desc.subtitle}) • Vai trò: ${desc.roleVi}`;
+  document.getElementById("graph-node-details").textContent = en
+    ? `Inspecting: ${desc.title} (${desc.subtitle}) • Role: ${desc.roleVi}`
+    : `Đang xem: ${desc.title} (${desc.subtitle}) • Vai trò: ${desc.roleVi}`;
 
   document.getElementById("hud-node-title").textContent = desc.title;
-  document.getElementById("hud-node-subtitle").textContent = `${desc.subtitle} • ID nút: ${nodeObj.id}`;
+  document.getElementById("hud-node-subtitle").textContent = en
+    ? `${desc.subtitle} • Node ID: ${nodeObj.id}`
+    : `${desc.subtitle} • ID nút: ${nodeObj.id}`;
   document.getElementById("hud-node-badge").textContent = desc.badgeText;
 
   const plainEl = document.getElementById("hud-node-plain-explain");
@@ -1036,50 +1157,68 @@ export function selectNodeForInspection(nodeObj, preserveAblationBox = false) {
 
   const statusTag = document.getElementById("hud-node-status-tag");
   if (desc.isAblated) {
-    statusTag.textContent = "ĐÃ GỠ TRÊN BẢN THỬ";
+    statusTag.textContent = en ? "EXCISED ON COPY" : "ĐÃ GỠ TRÊN BẢN THỬ";
     statusTag.className =
       "px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0";
   } else if (desc.isThreat) {
-    statusTag.textContent = "CÓ DẤU HIỆU TĨNH";
+    statusTag.textContent = en ? "STATIC SIGNAL" : "CÓ DẤU HIỆU TĨNH";
     statusTag.className =
       "px-2.5 py-1 rounded-md text-xs font-bold bg-red-50 text-error border border-red-200 shrink-0";
   } else if (desc.isUriLink || desc.isAnnotKind) {
-    statusTag.textContent = "LIÊN KẾT / GHI CHÚ";
+    statusTag.textContent = en ? "LINK / ANNOT" : "LIÊN KẾT / GHI CHÚ";
     statusTag.className =
       "px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0";
   } else {
-    statusTag.textContent = "CẤU TRÚC PDF";
+    statusTag.textContent = en ? "PDF STRUCTURE" : "CẤU TRÚC PDF";
     statusTag.className =
       "px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 text-on-surface-variant border border-slate-200 shrink-0";
   }
 
   document.getElementById("hud-node-type").textContent = desc.roleVi;
-  const measureSource = (source) => (source === "pdf_object_span" ? "đo trên đối tượng PDF" : "đo trên luồng mã hóa");
+  const measureSource = (source) =>
+    en
+      ? source === "pdf_object_span"
+        ? "measured on PDF object"
+        : "measured on encoded stream"
+      : source === "pdf_object_span"
+        ? "đo trên đối tượng PDF"
+        : "đo trên luồng mã hóa";
   document.getElementById("hud-node-size").textContent =
     meta.size_source && Number.isFinite(meta.size_bytes)
-      ? `${meta.size_bytes} byte · ${measureSource(meta.size_source)}`
-      : "Chưa đo";
+      ? `${meta.size_bytes} ${en ? "bytes" : "byte"} · ${measureSource(meta.size_source)}`
+      : t("not_measured");
   document.getElementById("hud-node-entropy").textContent =
     meta.entropy_source && Number.isFinite(meta.entropy)
       ? `${meta.entropy.toFixed(2)} / 8 · ${measureSource(meta.entropy_source)}`
-      : "Chưa đo";
+      : t("not_measured");
   const influence = meta.xai_saliency ?? meta.saliency;
   document.getElementById("hud-node-saliency").textContent = Number.isFinite(influence)
     ? `${(influence * 100).toFixed(1)}%`
-    : "Chưa đo";
+    : t("not_measured");
   document.getElementById("ablate-text").textContent = desc.isCluster
-    ? "Mở cụm trang"
+    ? en
+      ? "Expand Page Cluster"
+      : "Mở cụm trang"
     : desc.isThreat
-      ? "Thử gỡ trên bản sao"
-      : "Thử che đặc trưng trong mô hình";
+      ? en
+        ? "Test-Remove on Copy"
+        : "Thử gỡ trên bản sao"
+      : en
+        ? "Mask Node in Model Input"
+        : "Thử che đặc trưng trong mô hình";
 
   const snippetEl = document.getElementById("hud-snippet-code");
   const rawSnippet = meta.snippet || "";
   snippetEl.textContent = rawSnippet
     ? _formatReadableCodeSnippet(rawSnippet)
-    : "Chưa có bản xem trước cho đối tượng này.";
+    : en
+      ? "No object payload preview available for this node."
+      : "Chưa có bản xem trước cho đối tượng này.";
 
-  if (!preserveAblationBox) document.getElementById("ablation-result-box").classList.add("hidden");
+  if (!preserveAblationBox) {
+    appState.lastAblationResult = null;
+    document.getElementById("ablation-result-box").classList.add("hidden");
+  }
 }
 
 export async function inspectAndAblateNode(targetId) {
@@ -1128,19 +1267,118 @@ export async function inspectAndAblateNode(targetId) {
   }
 }
 
+function renderAblationResultBox(abl) {
+  if (!abl) return;
+  const en = isEn();
+  const binary = abl.ablation_method === "pikepdf_binary_excision";
+  const resBox = document.getElementById("ablation-result-box");
+  if (resBox) resBox.classList.remove("hidden");
+
+  const vAfter = abl.verdict_after;
+  const vBadge = document.getElementById("ablation-res-verdict");
+  if (vBadge) {
+    vBadge.textContent =
+      vAfter === "MALICIOUS"
+        ? en
+          ? "ABOVE THRESHOLD"
+          : "VƯỢT NGƯỠNG"
+        : vAfter === "BENIGN"
+          ? en
+            ? "BELOW THRESHOLD"
+            : "DƯỚI NGƯỠNG"
+          : en
+            ? "UNSCORED"
+            : "CHƯA CÓ ĐIỂM";
+    vBadge.className =
+      vAfter === "MALICIOUS"
+        ? "px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-50 text-error border border-red-200"
+        : vAfter === "BENIGN"
+          ? "px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-tertiary border border-emerald-200"
+          : "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
+  }
+
+  const excisedKeysEl = document.getElementById("ablation-excised-keys");
+  if (excisedKeysEl) {
+    const keysList = Array.isArray(abl.excised_keys) ? abl.excised_keys : [];
+    excisedKeysEl.textContent = binary
+      ? keysList.length > 0
+        ? en
+          ? `Keys excised on copy: ${keysList.join(", ")}`
+          : `Khóa gỡ trên bản sao PDF: ${keysList.join(", ")}`
+        : en
+          ? "No excisable trigger keys required for this node."
+          : "Không có khóa kích hoạt nào cần gỡ cho thành phần này."
+      : en
+        ? `Masked ${abl.masked_node_count ?? 1} node(s) in model input. PDF file unchanged.`
+        : `Đã che ${abl.masked_node_count ?? 1} nút trong đầu vào mô hình. Tệp PDF giữ nguyên.`;
+  }
+
+  document.getElementById("ablation-prob-before").textContent = (abl.prob_before * 100).toFixed(2) + "%";
+  document.getElementById("ablation-prob-after").textContent = (abl.prob_after * 100).toFixed(2) + "%";
+
+  const delta = abl.prob_delta * 100;
+  const deltaEl = document.getElementById("ablation-prob-delta");
+  deltaEl.textContent = `${delta >= 0 ? "+" : ""}${delta.toFixed(2)} ${en ? "pp" : "điểm %"}`;
+  deltaEl.className =
+    delta <= 0
+      ? "text-sm font-extrabold text-tertiary font-mono num"
+      : "text-sm font-extrabold text-error font-mono num";
+
+  const remBox = document.getElementById("ablation-remaining-box");
+  const remText = document.getElementById("ablation-remaining-text");
+  const remNodes = Array.isArray(abl.remaining_threat_node_ids) ? abl.remaining_threat_node_ids : [];
+  if (remBox && remText) {
+    remBox.classList.toggle("hidden", !binary || remNodes.length === 0);
+    if (binary && remNodes.length) {
+      remText.textContent = en
+        ? `${remNodes.length} flagged static object(s) remain in the test copy.`
+        : `Bản thử còn ${remNodes.length} đối tượng có dấu hiệu tĩnh.`;
+    }
+  }
+
+  document.getElementById("ablation-latency-tag").textContent = Number.isFinite(abl.latency_ms)
+    ? en
+      ? `Ablation latency ${abl.latency_ms.toFixed(1)} ms`
+      : `Thời gian phép thử ${abl.latency_ms.toFixed(1)} ms`
+    : "";
+}
+
+export function refreshGraphLocale() {
+  syncGraphLoadStatusLocale();
+  _syncGraphControlsUI();
+  syncGraphNodeReadiness();
+  if (network && appState.currentScanResult && !appState.dagGraphDirty) {
+    const keepAblation = appState.lastAblationResult;
+    initDAGGraph(appState.currentScanResult);
+    if (keepAblation) {
+      appState.lastAblationResult = keepAblation;
+      renderAblationResultBox(keepAblation);
+    }
+  } else if (appState.lastAblationResult) {
+    renderAblationResultBox(appState.lastAblationResult);
+  }
+}
+
 export function resetGraphAblationState() {
   appState.ablatedGraphNodeIds.clear();
+  appState.lastAblationResult = null;
   const resetBtn = document.getElementById("btn-reset-ablation");
   if (resetBtn) resetBtn.classList.add("hidden");
   const resBox = document.getElementById("ablation-result-box");
   if (resBox) resBox.classList.add("hidden");
   if (appState.currentScanResult) initDAGGraph(appState.currentScanResult);
-  showToast("Đã khôi phục sơ đồ cấu trúc về trạng thái ban đầu.", "info", 2200);
+  showToast(
+    isEn()
+      ? "Restored the structure graph to its original state."
+      : "Đã khôi phục sơ đồ cấu trúc về trạng thái ban đầu.",
+    "info",
+    2200,
+  );
 }
 
 export async function executeNodeAblation(mode = "surgical") {
   if (!hasSelectedGraphNode()) {
-    showToast("Hãy bấm chọn một thành phần trên sơ đồ trước khi chạy phép thử.", "warning");
+    showToast(t("ablation_btn_unready") + ".", "warning");
     return;
   }
   if (appState.selectedGraphNode.id === "cluster:extra_pages") {
@@ -1154,7 +1392,7 @@ export async function executeNodeAblation(mode = "surgical") {
 
   setIcon(icon, "progress_activity");
   icon.classList.add("animate-spin");
-  text.textContent = "Đang chạy phép thử…";
+  text.textContent = isEn() ? "Running ablation…" : "Đang chạy phép thử…";
   btn.disabled = true;
   btn.setAttribute("aria-busy", "true");
   btn.classList.remove("is-unready");
@@ -1171,7 +1409,7 @@ export async function executeNodeAblation(mode = "surgical") {
     const res = await fetch("/api/xai/ablate", { method: "POST", body: formData });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(_formatApiErrorVi(res.status, err.detail) || `Mã lỗi ${res.status}`);
+      throw new Error(_formatApiErrorVi(res.status, err.detail) || `HTTP ${res.status}`);
     }
     const abl = await res.json();
 
@@ -1184,63 +1422,28 @@ export async function executeNodeAblation(mode = "surgical") {
       initDAGGraph(appState.currentScanResult);
     }
 
-    const resBox = document.getElementById("ablation-result-box");
-    resBox.classList.remove("hidden");
-
-    const vAfter = abl.verdict_after;
-    const vBadge = document.getElementById("ablation-res-verdict");
-    vBadge.textContent = vAfter === "MALICIOUS" ? "VƯỢT NGƯỠNG" : vAfter === "BENIGN" ? "DƯỚI NGƯỠNG" : "CHƯA CÓ ĐIỂM";
-    vBadge.className =
-      vAfter === "MALICIOUS"
-        ? "px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-50 text-error border border-red-200"
-        : vAfter === "BENIGN"
-          ? "px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-tertiary border border-emerald-200"
-          : "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
-
-    const excisedKeysEl = document.getElementById("ablation-excised-keys");
-    if (excisedKeysEl) {
-      const keysList = Array.isArray(abl.excised_keys) ? abl.excised_keys : [];
-      excisedKeysEl.textContent = binary
-        ? keysList.length > 0
-          ? `Khóa gỡ trên bản sao PDF: ${keysList.join(", ")}`
-          : "Không có khóa kích hoạt nào cần gỡ cho thành phần này."
-        : `Đã che ${abl.masked_node_count ?? 1} nút trong đầu vào mô hình. Tệp PDF giữ nguyên.`;
-    }
-
-    document.getElementById("ablation-prob-before").textContent = (abl.prob_before * 100).toFixed(2) + "%";
-    document.getElementById("ablation-prob-after").textContent = (abl.prob_after * 100).toFixed(2) + "%";
-
-    const delta = abl.prob_delta * 100;
-    const deltaEl = document.getElementById("ablation-prob-delta");
-    deltaEl.textContent = `${delta >= 0 ? "+" : ""}${delta.toFixed(2)} điểm %`;
-    deltaEl.className =
-      delta <= 0
-        ? "text-sm font-extrabold text-tertiary font-mono num"
-        : "text-sm font-extrabold text-error font-mono num";
-
-    const remBox = document.getElementById("ablation-remaining-box");
-    const remText = document.getElementById("ablation-remaining-text");
-    const remNodes = Array.isArray(abl.remaining_threat_node_ids) ? abl.remaining_threat_node_ids : [];
-    if (remBox && remText) {
-      remBox.classList.toggle("hidden", !binary || remNodes.length === 0);
-      if (binary && remNodes.length) {
-        remText.textContent = `Bản thử còn ${remNodes.length} đối tượng có dấu hiệu tĩnh.`;
-      }
-    }
-
-    document.getElementById("ablation-latency-tag").textContent = Number.isFinite(abl.latency_ms)
-      ? `Thời gian phép thử ${abl.latency_ms.toFixed(1)} ms`
-      : "";
+    appState.lastAblationResult = abl;
+    renderAblationResultBox(abl);
   } catch (err) {
-    showToast("Không thể thử gỡ thành phần này: " + err.message, "error");
+    showToast(
+      (isEn() ? "Unable to ablate this component: " : "Không thể thử gỡ thành phần này: ") + err.message,
+      "error",
+    );
   } finally {
+    const en = isEn();
     setIcon(icon, "content_cut");
     icon.classList.remove("animate-spin");
     text.textContent = appState.selectedGraphNode?.desc?.isCluster
-      ? "Mở cụm trang"
+      ? en
+        ? "Expand Page Cluster"
+        : "Mở cụm trang"
       : appState.selectedGraphNode?.desc?.isThreat
-        ? "Thử gỡ trên bản sao"
-        : "Thử che đặc trưng trong mô hình";
+        ? en
+          ? "Test-Remove on Copy"
+          : "Thử gỡ trên bản sao"
+        : en
+          ? "Mask Node in Model Input"
+          : "Thử che đặc trưng trong mô hình";
     btn.disabled = false;
     btn.removeAttribute("aria-busy");
     syncGraphNodeReadiness();

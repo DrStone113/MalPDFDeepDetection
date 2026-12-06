@@ -291,6 +291,18 @@ async function assertSelectOpenHoverElevation(page, selector) {
     await page.context().setOffline(false);
     const storage = await page.evaluate(() => Object.keys(localStorage));
     assert.deepEqual(storage, []);
+
+    await page.locator("#btn-lang-toggle").click();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
+    assert.equal((await page.locator("#tab-scan").textContent()).trim(), "PDF Scanner");
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), ["malpdf-lang"]);
+    await page.reload();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
+    assert.equal((await page.locator("#tab-cdr").textContent()).trim(), "CDR Disarm");
+    await page.locator("#btn-lang-toggle").click();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "vi");
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), []);
+
     await page.addInitScript(() => {
       Object.defineProperty(window, "localStorage", {
         get() {
@@ -300,6 +312,10 @@ async function assertSelectOpenHoverElevation(page, selector) {
       window.startViewTransition = undefined;
     });
     await page.reload();
+    await page.locator("#btn-lang-toggle").click();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
+    await page.locator("#btn-lang-toggle").click();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "vi");
     await page.locator("#tab-cdr").click();
     assert.equal(await page.locator("#diff-mode-side").getAttribute("aria-pressed"), "true");
     await page.locator("#diff-mode-slider").click();

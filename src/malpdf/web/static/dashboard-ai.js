@@ -8,10 +8,17 @@ import {
   showToast,
   updateTabs,
 } from "./dashboard-core.js";
+import { isEn, normalizeLang, t } from "./dashboard-i18n.js";
+
 export const CLIENT_LLM_SYSTEM_PROMPT =
   "Bạn là trợ lý giải thích báo cáo kiểm tra PDF của hệ thống MalPDF DeepDetection. " +
   "Trả lời trực tiếp, ngắn gọn bằng tiếng Việt, chỉ dựa trên dữ liệu phân tích đã cung cấp; " +
   "không suy đoán vượt quá bằng chứng và không tự ý kết luận tệp hoàn toàn an toàn.";
+
+export const CLIENT_LLM_SYSTEM_PROMPT_EN =
+  "You are the PDF threat analysis assistant for MalPDF DeepDetection. " +
+  "Answer concisely and directly in English, grounded strictly in the provided scan evidence JSON; " +
+  "do not speculate beyond observed facts and never guarantee absolute safety.";
 
 export function isCloudModel(modelId) {
   return modelId === "cloud-ai" || modelId === "cnb/minimax-m3.1-flash";
@@ -33,14 +40,19 @@ export const clientAIState = {
 };
 
 export async function checkSystemRequirements() {
+  const en = isEn();
   if (!navigator.gpu) {
-    clientAIState.hardwareReason = "Trình duyệt hiện tại chưa bật hoặc không hỗ trợ WebGPU.";
+    clientAIState.hardwareReason = en
+      ? "This browser does not support or enable WebGPU."
+      : "Trình duyệt hiện tại chưa bật hoặc không hỗ trợ WebGPU.";
     return false;
   }
   const rawRam = navigator.deviceMemory;
   clientAIState.detectedRamGb = rawRam || null;
   if (typeof rawRam === "number" && rawRam < 4) {
-    clientAIState.hardwareReason = `RAM thiết bị báo cáo (${rawRam} GB) chưa đủ để nạp mô hình trên máy.`;
+    clientAIState.hardwareReason = en
+      ? `Reported device memory (${rawRam} GB) is below the 4 GB requirement for local models.`
+      : `RAM thiết bị báo cáo (${rawRam} GB) chưa đủ để nạp mô hình trên máy.`;
     return false;
   }
   try {
@@ -48,27 +60,34 @@ export async function checkSystemRequirements() {
       (await navigator.gpu.requestAdapter({ powerPreference: "high-performance" })) ||
       (await navigator.gpu.requestAdapter());
     if (!adapter) {
-      clientAIState.hardwareReason = "Không tìm thấy GPU tương thích WebGPU trên trình duyệt.";
+      clientAIState.hardwareReason = en
+        ? "No WebGPU-compatible GPU adapter was detected in this browser."
+        : "Không tìm thấy GPU tương thích WebGPU trên trình duyệt.";
       return false;
     }
     const maxBinding = adapter.limits?.maxStorageBufferBindingSize || 0;
     if (maxBinding > 0 && maxBinding < 128 * 1024 * 1024) {
-      clientAIState.hardwareReason = `Bộ nhớ đệm GPU tối đa (${Math.round(maxBinding / (1024 * 1024))} MB) chưa đủ để nạp mô hình trên máy.`;
+      clientAIState.hardwareReason = en
+        ? `Max GPU storage buffer (${Math.round(maxBinding / (1024 * 1024))} MB) is insufficient for local inference.`
+        : `Bộ nhớ đệm GPU tối đa (${Math.round(maxBinding / (1024 * 1024))} MB) chưa đủ để nạp mô hình trên máy.`;
       return false;
     }
     clientAIState.adapterInfo = adapter.info || null;
     const gpuDesc =
       (adapter.info && (adapter.info.description || adapter.info.vendor || adapter.info.architecture)) ||
       "WebGPU Adapter";
-    clientAIState.hardwareReason = `Đạt chuẩn WebGPU (${gpuDesc})`;
+    clientAIState.hardwareReason = en ? `WebGPU ready (${gpuDesc})` : `Đạt chuẩn WebGPU (${gpuDesc})`;
     return true;
   } catch (_e) {
-    clientAIState.hardwareReason = "Không thể khởi tạo kết nối phần cứng WebGPU trên trình duyệt.";
+    clientAIState.hardwareReason = en
+      ? "Unable to initialize WebGPU hardware access in this browser."
+      : "Không thể khởi tạo kết nối phần cứng WebGPU trên trình duyệt.";
     return false;
   }
 }
 
 export async function evaluateClientAIHardware() {
+  const en = isEn();
   const badge = document.getElementById("ai-engine-mode-badge");
   const fallbackBanner = document.getElementById("ai-hardware-fallback-banner");
   const fallbackTitle = document.getElementById("ai-hardware-fallback-title");
@@ -105,7 +124,7 @@ export async function evaluateClientAIHardware() {
   if (clientAIState.selectedModel === "deterministic-server") {
     if (progressBox) progressBox.classList.add("hidden");
     if (badge) {
-      badge.textContent = "Chế độ máy chủ";
+      badge.textContent = en ? "Server Mode" : "Chế độ máy chủ";
       badge.className =
         "px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-primary-container border border-blue-200";
     }
@@ -113,7 +132,7 @@ export async function evaluateClientAIHardware() {
       setIcon(initIcon, "verified_user");
       initIcon.classList.remove("animate-spin");
     }
-    if (initText) initText.textContent = "Sẵn sàng";
+    if (initText) initText.textContent = t("ai_btn_ready_local");
     if (initBtn) {
       initBtn.disabled = true;
       initBtn.className =
@@ -131,14 +150,21 @@ export async function evaluateClientAIHardware() {
     clientAIState.engineReady = false;
     clientAIState.lastFallbackReason = clientAIState.hardwareReason;
     if (badge) {
-      badge.textContent = "Chế độ máy chủ";
+      badge.textContent = en ? "Server Mode" : "Chế độ máy chủ";
       badge.className =
         "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
     }
     if (fallbackBanner) fallbackBanner.classList.remove("hidden");
-    if (fallbackTitle) fallbackTitle.textContent = "Trình duyệt chưa hỗ trợ WebGPU — Đã chuyển sang chế độ máy chủ";
-    if (fallbackReason)
-      fallbackReason.textContent = `Chạy AI trên trình duyệt cần WebGPU và tối thiểu 4 GB RAM (${clientAIState.hardwareReason}). Bạn vẫn có thể chọn Cloud AI hoặc dùng báo cáo trực tiếp từ máy chủ.`;
+    if (fallbackTitle) {
+      fallbackTitle.textContent = en
+        ? "WebGPU unavailable in this browser — Switched to server explainer"
+        : "Trình duyệt chưa hỗ trợ WebGPU — Đã chuyển sang chế độ máy chủ";
+    }
+    if (fallbackReason) {
+      fallbackReason.textContent = en
+        ? `Local browser AI requires WebGPU and at least 4 GB RAM (${clientAIState.hardwareReason}). You can still use Cloud AI or the server dossier explainer.`
+        : `Chạy AI trên trình duyệt cần WebGPU và tối thiểu 4 GB RAM (${clientAIState.hardwareReason}). Bạn vẫn có thể chọn Cloud AI hoặc dùng báo cáo trực tiếp từ máy chủ.`;
+    }
     if (initBtn) {
       initBtn.disabled = true;
       initBtn.className =
@@ -148,7 +174,7 @@ export async function evaluateClientAIHardware() {
       setIcon(initIcon, "lock");
       initIcon.classList.remove("animate-spin");
     }
-    if (initText) initText.textContent = "WebGPU chưa sẵn sàng";
+    if (initText) initText.textContent = en ? "WebGPU unavailable" : "WebGPU chưa sẵn sàng";
     return false;
   }
 
@@ -173,7 +199,7 @@ export async function evaluateClientAIHardware() {
     if (initText) initText.textContent = `Local AI (${shortName})`;
   } else if (clientAIState.isInitializing) {
     if (badge) {
-      badge.textContent = `Đang nạp Local AI (${shortName})...`;
+      badge.textContent = en ? `Loading Local AI (${shortName})...` : `Đang nạp Local AI (${shortName})...`;
       badge.className =
         "px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-primary-container border border-blue-200";
     }
@@ -181,10 +207,10 @@ export async function evaluateClientAIHardware() {
       setIcon(initIcon, "progress_activity");
       initIcon.classList.add("animate-spin");
     }
-    if (initText) initText.textContent = "Đang nạp...";
+    if (initText) initText.textContent = en ? "Loading..." : "Đang nạp...";
   } else {
     if (badge) {
-      badge.textContent = `Local AI (${shortName}) sẵn sàng nạp`;
+      badge.textContent = en ? `Local AI (${shortName}) ready to load` : `Local AI (${shortName}) sẵn sàng nạp`;
       badge.className =
         "px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-primary-container border border-blue-200";
     }
@@ -192,7 +218,7 @@ export async function evaluateClientAIHardware() {
       setIcon(initIcon, "bolt");
       initIcon.classList.remove("animate-spin");
     }
-    if (initText) initText.textContent = "Nạp Local AI";
+    if (initText) initText.textContent = t("ai_btn_init_local");
     if (clientAIState.preferNewModel && !clientAIState.isInitializing && !clientAIState.engineReady) {
       setTimeout(() => {
         if (!clientAIState.engineReady && !clientAIState.isInitializing && clientAIState.hardwareSupported) {
@@ -300,7 +326,7 @@ export async function initWebLLMEngine(autoTriggered = false) {
     setIcon(initIcon, "progress_activity");
     initIcon.classList.add("animate-spin");
   }
-  if (initText) initText.textContent = "Đang nạp mô hình...";
+  if (initText) initText.textContent = isEn() ? "Loading model..." : "Đang nạp mô hình...";
 
   try {
     const webllm = await import("https://esm.run/@mlc-ai/web-llm@0.2.89");
@@ -315,7 +341,10 @@ export async function initWebLLMEngine(autoTriggered = false) {
         const pct = Math.min(100, Math.max(0, Math.round((report.progress || 0) * 100)));
         if (progressBar) progressBar.style.width = `${pct}%`;
         if (progressPct) progressPct.textContent = `${pct}%`;
-        if (progressText) progressText.textContent = report.text || `Đang tải ${shortLabel} vào bộ nhớ...`;
+        if (progressText) {
+          progressText.textContent =
+            report.text || (isEn() ? `Loading ${shortLabel} into memory...` : `Đang tải ${shortLabel} vào bộ nhớ...`);
+        }
       },
     });
     clientAIState.engine = engine;
@@ -325,9 +354,13 @@ export async function initWebLLMEngine(autoTriggered = false) {
     if (isMlcSelected()) {
       if (progressBar) progressBar.style.width = "100%";
       if (progressPct) progressPct.textContent = "100%";
-      if (progressText) progressText.textContent = `Đã nạp ${shortLabel} vào bộ nhớ.`;
+      if (progressText) {
+        progressText.textContent = isEn() ? `Loaded ${shortLabel} into memory.` : `Đã nạp ${shortLabel} vào bộ nhớ.`;
+      }
       if (fallbackBanner) fallbackBanner.classList.add("hidden");
-      if (!autoTriggered) showToast(`Đã nạp mô hình ${shortLabel} sẵn sàng.`, "success");
+      if (!autoTriggered) {
+        showToast(isEn() ? `Local model ${shortLabel} is ready.` : `Đã nạp mô hình ${shortLabel} sẵn sàng.`, "success");
+      }
     } else if (progressBox) {
       progressBox.classList.add("hidden");
     }
@@ -335,16 +368,26 @@ export async function initWebLLMEngine(autoTriggered = false) {
   } catch (err) {
     clientAIState.engineReady = false;
     clientAIState.engine = null;
-    clientAIState.lastFallbackReason = err?.message ? err.message : "Không thể tải trọng số mô hình";
+    clientAIState.lastFallbackReason = err?.message
+      ? err.message
+      : isEn()
+        ? "Could not download model weights"
+        : "Không thể tải trọng số mô hình";
     if (isMlcSelected()) {
       if (fallbackBanner) fallbackBanner.classList.remove("hidden");
-      if (fallbackTitle)
-        fallbackTitle.textContent = "Không thể khởi tạo mô hình trên trình duyệt — Đã chuyển sang chế độ máy chủ";
-      if (fallbackReason)
-        fallbackReason.textContent = `Không thể nạp mô hình (${clientAIState.lastFallbackReason}). Hệ thống trả lời trực tiếp từ kết quả quét trên máy chủ.`;
+      if (fallbackTitle) {
+        fallbackTitle.textContent = isEn()
+          ? "Could not initialize browser model — Switched to server explainer"
+          : "Không thể khởi tạo mô hình trên trình duyệt — Đã chuyển sang chế độ máy chủ";
+      }
+      if (fallbackReason) {
+        fallbackReason.textContent = isEn()
+          ? `Model initialization failed (${clientAIState.lastFallbackReason}). Answers will use the grounded server dossier explainer.`
+          : `Không thể nạp mô hình (${clientAIState.lastFallbackReason}). Hệ thống trả lời trực tiếp từ kết quả quét trên máy chủ.`;
+      }
       const badge = document.getElementById("ai-engine-mode-badge");
       if (badge) {
-        badge.textContent = "Chế độ máy chủ";
+        badge.textContent = isEn() ? "Server Mode" : "Chế độ máy chủ";
         badge.className =
           "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
       }
@@ -383,6 +426,35 @@ export function switchAITab(tab) {
   }
 }
 
+function _buildWelcomeChatContent(fullScanResult) {
+  const en = isEn();
+  if (!fullScanResult) {
+    return dom("div", { class: "chat-prose", dataset: { aiWelcome: "1" } }, dom("p", {}, t("ai_welcome_text")));
+  }
+  const fileName = fullScanResult?.file_name || "PDF";
+  const assessment = scanAssessment(fullScanResult);
+  return dom(
+    "div",
+    { class: "chat-prose", dataset: { aiWelcome: "1" } },
+    dom("p", {}, en ? "Completed scan for " : "Đã kiểm tra xong tệp ", dom("strong", {}, fileName), "."),
+    dom("p", {}, dom("strong", {}, assessment.title), "."),
+    dom(
+      "p",
+      {},
+      en
+        ? "Pick a quick prompt above or ask your own question about this PDF's structure and indicators."
+        : "Bạn có thể chọn câu hỏi gợi ý bên trên hoặc đặt câu hỏi về cấu trúc và nội dung tệp này.",
+    ),
+  );
+}
+
+export function relocalizeAIChatWelcome() {
+  const welcomeNode = document.querySelector('#ai-chat-messages [data-ai-welcome="1"]');
+  if (!welcomeNode) return;
+  const fresh = _buildWelcomeChatContent(appState.currentScanResult);
+  welcomeNode.replaceWith(fresh);
+}
+
 export function renderAIExplainer(aiData, isMal, fullScanResult) {
   function getObjText(item, preferField = "explanation") {
     if (!item) return "";
@@ -399,10 +471,14 @@ export function renderAIExplainer(aiData, isMal, fullScanResult) {
     return String(item);
   }
   if (!aiData) return;
-  const summaryEl = document.getElementById("ai-executive-summary");
-  if (summaryEl) summaryEl.textContent = aiData.executive_summary || "";
+  const norm = normalizeLang(appState.lang);
+  const en = norm === "en";
+  const localized = aiData.i18n?.[norm] || aiData;
 
-  const dAnalysis = aiData.danger_analysis || [];
+  const summaryEl = document.getElementById("ai-executive-summary");
+  if (summaryEl) summaryEl.textContent = localized.executive_summary || "";
+
+  const dAnalysis = localized.danger_analysis || [];
   const t0 = document.getElementById("ai-card-title-0");
   const t1 = document.getElementById("ai-card-title-1");
   const t2 = document.getElementById("ai-card-title-2");
@@ -410,22 +486,29 @@ export function renderAIExplainer(aiData, isMal, fullScanResult) {
   if (t1 && dAnalysis[1]?.title) t1.textContent = dAnalysis[1].title;
   if (t2 && dAnalysis[2]?.title) t2.textContent = dAnalysis[2].title;
 
+  const noData = t("ai_no_data");
   const impactEl = document.getElementById("ai-card-impact");
   const vectorEl = document.getElementById("ai-card-vector");
   const evasionEl = document.getElementById("ai-card-evasion");
-  if (impactEl) impactEl.textContent = getObjText(dAnalysis[0], "explanation") || "Chưa có dữ liệu.";
-  if (vectorEl) vectorEl.textContent = getObjText(dAnalysis[1], "explanation") || "Chưa có dữ liệu.";
-  if (evasionEl) evasionEl.textContent = getObjText(dAnalysis[2], "explanation") || "Chưa có dữ liệu.";
+  if (impactEl) impactEl.textContent = getObjText(dAnalysis[0], "explanation") || noData;
+  if (vectorEl) vectorEl.textContent = getObjText(dAnalysis[1], "explanation") || noData;
+  if (evasionEl) evasionEl.textContent = getObjText(dAnalysis[2], "explanation") || noData;
 
   const listEl = document.getElementById("ai-technical-list");
   if (listEl) {
-    const techItems = aiData.technical_breakdown || [];
-    const items = techItems.length ? techItems : ["Chưa ghi nhận dấu hiệu kích hoạt hay mã kịch bản đáng ngờ."];
+    const techItems = localized.technical_breakdown || [];
+    const items = techItems.length
+      ? techItems
+      : [
+          en
+            ? "No active triggers or suspicious scripts were observed."
+            : "Chưa ghi nhận dấu hiệu kích hoạt hay mã kịch bản đáng ngờ.",
+        ];
     listEl.replaceChildren(
       ...items.map((item) => {
         let detail = dom("span", {}, item == null ? "" : String(item));
         if (item && typeof item === "object") {
-          const title = item.vector || item.title || item.kind || "Mục kiểm tra";
+          const title = item.vector || item.title || item.kind || (en ? "Inspection item" : "Mục kiểm tra");
           const meaning = item.meaning || item.explanation || item.detail;
           detail = meaning ? dom("span", {}, dom("strong", {}, title + ":"), " " + meaning) : dom("span", {}, title);
         }
@@ -444,24 +527,15 @@ export function renderAIExplainer(aiData, isMal, fullScanResult) {
   }
 
   const remEl = document.getElementById("ai-remediation-text");
-  if (remEl) remEl.textContent = aiData.remediation || "";
+  if (remEl) remEl.textContent = localized.remediation || "";
 
   const chatBox = document.getElementById("ai-chat-messages");
   const chatScanId = fullScanResult?.scan_id || "";
   if (chatBox && chatBox.dataset.scanId !== chatScanId) {
     chatBox.dataset.scanId = chatScanId;
-    const fileName = fullScanResult?.file_name || "PDF";
-    chatBox.replaceChildren(
-      chatReply(
-        dom(
-          "div",
-          { class: "chat-prose" },
-          dom("p", {}, "Đã kiểm tra xong tệp ", dom("strong", {}, fileName), "."),
-          dom("p", {}, dom("strong", {}, scanAssessment(fullScanResult).title), "."),
-          dom("p", {}, "Bạn có thể chọn câu hỏi gợi ý bên trên hoặc đặt câu hỏi về cấu trúc và nội dung tệp này."),
-        ),
-      ),
-    );
+    chatBox.replaceChildren(chatReply(_buildWelcomeChatContent(fullScanResult)));
+  } else {
+    relocalizeAIChatWelcome();
   }
 }
 
@@ -471,8 +545,20 @@ export function askAIPreset(question) {
   sendAIChatMessage();
 }
 
-function _buildGroundedWebLLMPrompt(question, groundedReport) {
+function _buildGroundedWebLLMPrompt(question, groundedReport, lang = appState.lang) {
   const compactCtx = buildCompactScanContextJSON(appState.currentScanResult, appState.currentCDRAudit);
+  if (isEn(lang)) {
+    return [
+      "PDF Scan Result Data (JSON):",
+      compactCtx,
+      "",
+      "Grounded Server Summary:",
+      String(groundedReport || "").slice(0, 1400),
+      "",
+      `User question: ${String(question || "").trim()}`,
+      "Reply concisely and accurately in English based strictly on the evidence above.",
+    ].join("\n");
+  }
   return [
     "Dữ liệu kết quả quét PDF (JSON):",
     compactCtx,
@@ -502,6 +588,9 @@ export function _isIdentityOrGreetingQuery(question) {
     "tên gì",
     "ai day",
     "ai đấy",
+    "who are you",
+    "what are you",
+    "what model",
     "qwen",
     "llama",
     "webllm",
@@ -622,8 +711,9 @@ export function cancelActiveChat() {
   document.getElementById("ai-chat-send-btn").disabled = false;
 }
 
-export function createChatActivity() {
-  const title = dom("span", { class: "chat-activity-title" }, "Đang xử lý yêu cầu");
+export function createChatActivity(lang = appState.lang) {
+  const en = isEn(lang);
+  const title = dom("span", { class: "chat-activity-title" }, en ? "Processing request" : "Đang xử lý yêu cầu");
   const count = dom("span", { class: "chat-activity-count" });
   const list = dom("ol", { class: "chat-activity-list" });
   const announcement = dom("span", { class: "visually-hidden", role: "status" });
@@ -660,7 +750,7 @@ export function createChatActivity() {
         if (state === "active") row.setAttribute("aria-current", "step");
         else row.removeAttribute("aria-current");
         const finished = [...rows.values()].filter((item) => item.dataset.state === "done").length;
-        count.textContent = finished ? `${finished} bước hoàn tất` : "";
+        count.textContent = finished ? (en ? `${finished} step(s) done` : `${finished} bước hoàn tất`) : "";
       }
       row.querySelector("strong").textContent = label;
       row.querySelector("p").textContent = detail;
@@ -727,9 +817,15 @@ export async function sendAIChatMessage() {
   const question = input?.value.trim();
   const scanId = appState.currentScanResult?.scan_id;
   const model = clientAIState.selectedModel;
+  const requestLang = normalizeLang(appState.lang);
+  const en = requestLang === "en";
+  const numLocale = en ? "en-US" : "vi-VN";
   if (!question || !messages || activeChatTurn) return;
   if (!scanId) {
-    showToast("Hãy quét tệp PDF trước khi gửi câu hỏi.", "info");
+    showToast(
+      en ? "Please scan a PDF file before asking a question." : "Hãy quét tệp PDF trước khi gửi câu hỏi.",
+      "info",
+    );
     return;
   }
 
@@ -745,7 +841,7 @@ export async function sendAIChatMessage() {
     "px-3.5 py-2 rounded-lg bg-primary-container text-white text-xs max-w-[85%] break-words font-medium";
   userBubble.textContent = question;
   userWrap.append(userBubble);
-  const activity = createChatActivity();
+  const activity = createChatActivity(requestLang);
   const answer = dom("div", { class: "chat-reply chat-prose hidden" });
   const reply = chatReply(activity.element, answer);
   messages.append(userWrap, reply);
@@ -754,7 +850,7 @@ export async function sendAIChatMessage() {
   let displayedText = "";
   let frame = 0;
   let pendingStep = "report";
-  let pendingLabel = "Đang đọc kết quả quét";
+  let pendingLabel = en ? "Reading scan report" : "Đang đọc kết quả quét";
   function stage(key, label, detail) {
     const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 48;
     pendingStep = key;
@@ -784,7 +880,13 @@ export async function sendAIChatMessage() {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      stage("output", "Đang nhận câu trả lời", `Đã nhận ${displayedText.length.toLocaleString("vi-VN")} ký tự.`);
+      stage(
+        "output",
+        en ? "Receiving response" : "Đang nhận câu trả lời",
+        en
+          ? `Received ${displayedText.length.toLocaleString(numLocale)} characters.`
+          : `Đã nhận ${displayedText.length.toLocaleString(numLocale)} ký tự.`,
+      );
       paintAnswer(true);
     });
   }
@@ -794,55 +896,93 @@ export async function sendAIChatMessage() {
     frame = 0;
     displayedText = text;
     paintAnswer(false);
-    activity.step("output", "Đã hiển thị câu trả lời", `${text.length.toLocaleString("vi-VN")} ký tự.`, "done");
+    activity.step(
+      "output",
+      en ? "Response rendered" : "Đã hiển thị câu trả lời",
+      en ? `${text.length.toLocaleString(numLocale)} characters.` : `${text.length.toLocaleString(numLocale)} ký tự.`,
+      "done",
+    );
     activity.finish(label, finishState);
   }
   function postChat(payload) {
     return fetch("/api/ai/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scan_id: scanId, question, ...payload }),
+      body: JSON.stringify({ scan_id: scanId, question, lang: requestLang, ...payload }),
       signal: turn.signal,
     });
   }
 
   try {
-    stage("report", "Đang đọc kết quả quét", "Lấy dữ liệu của tệp đang mở.");
+    stage(
+      "report",
+      en ? "Reading scan report" : "Đang đọc kết quả quét",
+      en ? "Fetching grounded dossier for the active PDF." : "Lấy dữ liệu của tệp đang mở.",
+    );
     const response = await postChat();
     if (!response.ok)
       throw new Error(
         response.status === 404
-          ? "Lượt quét đã hết hạn. Hãy quét lại tệp rồi gửi lại câu hỏi."
-          : "Không tải được kết quả quét. Hãy thử lại.",
+          ? en
+            ? "Scan session expired. Please rescan the PDF before asking again."
+            : "Lượt quét đã hết hạn. Hãy quét lại tệp rồi gửi lại câu hỏi."
+          : en
+            ? "Failed to load scan report. Please try again."
+            : "Không tải được kết quả quét. Hãy thử lại.",
       );
     const report = await response.json();
     const grounded = typeof report.answer === "string" ? report.answer.trim() : "";
-    if (report.scan_id !== scanId || !grounded) throw new Error("Chưa nhận được kết quả quét hợp lệ để trả lời.");
+    if (report.scan_id !== scanId || !grounded) {
+      throw new Error(
+        en ? "Invalid scan report received for answering." : "Chưa nhận được kết quả quét hợp lệ để trả lời.",
+      );
+    }
     const evidence = report.llm_compact_context || {};
-    const pages = Number.isFinite(evidence.pages_count) ? ` • ${evidence.pages_count} trang` : "";
-    activity.step("report", "Đã mở kết quả quét", `${report.file_name || "PDF"}${pages}`, "done");
+    const pages = Number.isFinite(evidence.pages_count)
+      ? en
+        ? ` • ${evidence.pages_count} page(s)`
+        : ` • ${evidence.pages_count} trang`
+      : "";
+    activity.step(
+      "report",
+      en ? "Loaded scan dossier" : "Đã mở kết quả quét",
+      `${report.file_name || "PDF"}${pages}`,
+      "done",
+    );
     if (Array.isArray(evidence.triggers) && Array.isArray(evidence.scripts)) {
       const triggerRefs = evidence.triggers.map((value) => String(value)).join(", ");
       activity.step(
         "evidence",
-        "Đã tập hợp bằng chứng",
-        `${evidence.triggers.length} vị trí kích hoạt, ${evidence.scripts.length} đoạn mã trong bản tóm tắt${triggerRefs ? ": " + triggerRefs : "."}`,
+        en ? "Collected forensic evidence" : "Đã tập hợp bằng chứng",
+        en
+          ? `${evidence.triggers.length} trigger(s), ${evidence.scripts.length} script(s) in summary${triggerRefs ? ": " + triggerRefs : "."}`
+          : `${evidence.triggers.length} vị trí kích hoạt, ${evidence.scripts.length} đoạn mã trong bản tóm tắt${triggerRefs ? ": " + triggerRefs : "."}`,
         "done",
       );
     }
     if (evidence.cdr_sanitization?.is_sanitized) {
       activity.step(
         "cdr",
-        "Đã đọc báo cáo làm sạch",
-        `Số trang được giữ: ${evidence.cdr_sanitization.pages_preserved || "chưa có số liệu"}.`,
+        en ? "Loaded CDR sanitization audit" : "Đã đọc báo cáo làm sạch",
+        en
+          ? `Pages preserved: ${evidence.cdr_sanitization.pages_preserved || "unavailable"}.`
+          : `Số trang được giữ: ${evidence.cdr_sanitization.pages_preserved || "chưa có số liệu"}.`,
         "done",
       );
     }
 
-    let fallbackReason = "Hệ thống dùng câu trả lời từ kết quả quét.";
+    let fallbackReason = en
+      ? "Answered directly from the grounded scan dossier."
+      : "Hệ thống dùng câu trả lời từ kết quả quét.";
     let hadEngineFallback = false;
     if (isCloudModel(model)) {
-      stage("cloud", "Đang gửi yêu cầu đến Cloud AI", "Gửi câu hỏi và dữ liệu quét tóm tắt qua máy chủ.");
+      stage(
+        "cloud",
+        en ? "Sending request to Cloud AI" : "Đang gửi yêu cầu đến Cloud AI",
+        en
+          ? "Sending question and compact scan dossier via server."
+          : "Gửi câu hỏi và dữ liệu quét tóm tắt qua máy chủ.",
+      );
       try {
         const cloud = await postChat({ mode: "cloud", stream: true });
         if (!cloud.ok) {
@@ -856,28 +996,52 @@ export async function sendAIChatMessage() {
           cloud,
           (text) => {
             if (!displayedText.trim())
-              activity.step("cloud", "Cloud AI đã bắt đầu trả lời", "Đã nhận phần nội dung đầu tiên.", "done");
+              activity.step(
+                "cloud",
+                en ? "Cloud AI started streaming" : "Cloud AI đã bắt đầu trả lời",
+                en ? "Received initial response tokens." : "Đã nhận phần nội dung đầu tiên.",
+                "done",
+              );
             receiveText(text);
           },
-          () => stage("cloud", "Đã kết nối Cloud AI", "Đang chờ phần nội dung đầu tiên."),
+          () =>
+            stage(
+              "cloud",
+              en ? "Connected to Cloud AI" : "Đã kết nối Cloud AI",
+              en ? "Waiting for first response chunk." : "Đang chờ phần nội dung đầu tiên.",
+            ),
         );
         if (isCloudModel(clientAIState.selectedModel)) await evaluateClientAIHardware();
-        finishAnswer(full, "Đã trả lời bằng Cloud AI", "done");
+        finishAnswer(full, en ? "Answered by Cloud AI" : "Đã trả lời bằng Cloud AI", "done");
         return;
       } catch (err) {
         if (turn.signal.aborted) return;
-        const cloudStatus = {
-          cloud_ai_timeout: "Cloud AI phản hồi quá lâu.",
-          cloud_ai_output_limit: "Cloud AI đã tới giới hạn độ dài.",
-          cloud_ai_busy: "Cloud AI đang bận.",
-          cloud_ai_request_limit: "Đã tới giới hạn lượt hỏi. Hãy đợi rồi thử lại.",
-          cloud_ai_authentication_failed: "Máy chủ chưa xác thực được với Cloud AI.",
-          cloud_ai_provider_error: "Nhà cung cấp Cloud AI đang gặp lỗi tạm thời.",
-          cloud_ai_invalid_response: "Phản hồi từ Cloud AI không đúng định dạng.",
-          cloud_ai_unavailable: "Cloud AI chưa khả dụng trên máy chủ này.",
-          cloud_ai_stream_interrupted: "Luồng trả lời kết thúc trước khi Cloud AI báo hoàn tất.",
-        };
-        const reason = cloudStatus[err.message] || "Không nhận được phản hồi hoàn chỉnh từ Cloud AI.";
+        const cloudStatus = en
+          ? {
+              cloud_ai_timeout: "Cloud AI timed out.",
+              cloud_ai_output_limit: "Cloud AI reached its output token limit.",
+              cloud_ai_busy: "Cloud AI is currently busy.",
+              cloud_ai_request_limit: "Request rate limit reached. Please retry shortly.",
+              cloud_ai_authentication_failed: "Server authentication with Cloud AI failed.",
+              cloud_ai_provider_error: "Cloud AI provider encountered a temporary error.",
+              cloud_ai_invalid_response: "Cloud AI returned a malformed response.",
+              cloud_ai_unavailable: "Cloud AI is currently unavailable on this server.",
+              cloud_ai_stream_interrupted: "Stream closed before Cloud AI signaled completion.",
+            }
+          : {
+              cloud_ai_timeout: "Cloud AI phản hồi quá lâu.",
+              cloud_ai_output_limit: "Cloud AI đã tới giới hạn độ dài.",
+              cloud_ai_busy: "Cloud AI đang bận.",
+              cloud_ai_request_limit: "Đã tới giới hạn lượt hỏi. Hãy đợi rồi thử lại.",
+              cloud_ai_authentication_failed: "Máy chủ chưa xác thực được với Cloud AI.",
+              cloud_ai_provider_error: "Nhà cung cấp Cloud AI đang gặp lỗi tạm thời.",
+              cloud_ai_invalid_response: "Phản hồi từ Cloud AI không đúng định dạng.",
+              cloud_ai_unavailable: "Cloud AI chưa khả dụng trên máy chủ này.",
+              cloud_ai_stream_interrupted: "Luồng trả lời kết thúc trước khi Cloud AI báo hoàn tất.",
+            };
+        const reason =
+          cloudStatus[err.message] ||
+          (en ? "Did not receive a complete reply from Cloud AI." : "Không nhận được phản hồi hoàn chỉnh từ Cloud AI.");
         if (displayedText.trim()) {
           cancelAnimationFrame(frame);
           frame = 0;
@@ -885,11 +1049,12 @@ export async function sendAIChatMessage() {
           answer.dataset.streamState = "interrupted";
           activity.step(
             "output",
-            "Kết nối trả lời bị ngắt",
-            reason + " Giữ phần đã nhận. Bạn có thể gửi lại câu hỏi.",
+            en ? "Response stream interrupted" : "Kết nối trả lời bị ngắt",
+            reason +
+              (en ? " Keeping partial response. You may ask again." : " Giữ phần đã nhận. Bạn có thể gửi lại câu hỏi."),
             "error",
           );
-          activity.finish("Câu trả lời bị ngắt", "error");
+          activity.finish(en ? "Response interrupted" : "Câu trả lời bị ngắt", "error");
           return;
         }
         fallbackReason = reason;
@@ -897,41 +1062,56 @@ export async function sendAIChatMessage() {
         if (isCloudModel(clientAIState.selectedModel)) {
           const badge = document.getElementById("ai-engine-mode-badge");
           if (badge) {
-            badge.textContent = "Dùng kết quả quét";
+            badge.textContent = isEn() ? "Dossier Fallback" : "Dùng kết quả quét";
             badge.className =
               "px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
           }
         }
         activity.step(
           "cloud",
-          "Chưa nhận được câu trả lời từ Cloud AI",
-          "Chuyển sang câu trả lời từ kết quả quét.",
+          en ? "Cloud AI unavailable" : "Chưa nhận được câu trả lời từ Cloud AI",
+          en ? "Falling back to grounded server dossier explainer." : "Chuyển sang câu trả lời từ kết quả quét.",
           "error",
         );
       }
     } else if (model?.includes("MLC") && !_isIdentityOrGreetingQuery(question)) {
-      stage("local_check", "Đang kiểm tra khả năng chạy trên máy", "Kiểm tra WebGPU và bộ nhớ.");
+      stage(
+        "local_check",
+        en ? "Checking local device support" : "Đang kiểm tra khả năng chạy trên máy",
+        en ? "Verifying WebGPU and device memory." : "Kiểm tra WebGPU và bộ nhớ.",
+      );
       if ((await evaluateClientAIHardware()) && clientAIState.preferNewModel) {
         if (turn.signal.aborted) return;
-        activity.step("local_check", "Thiết bị hỗ trợ mô hình trên máy", "Đã kiểm tra WebGPU và bộ nhớ.", "done");
+        activity.step(
+          "local_check",
+          en ? "Device supports local model" : "Thiết bị hỗ trợ mô hình trên máy",
+          en ? "WebGPU and memory verified." : "Đã kiểm tra WebGPU và bộ nhớ.",
+          "done",
+        );
         if (!clientAIState.engineReady || !clientAIState.engine) {
-          stage("local_load", "Đang nạp mô hình trên máy", model);
+          stage("local_load", en ? "Loading local browser model" : "Đang nạp mô hình trên máy", model);
           await initWebLLMEngine(true);
           if (turn.signal.aborted) return;
           activity.step(
             "local_load",
-            clientAIState.engineReady ? "Mô hình đã sẵn sàng" : "Chưa nạp được mô hình",
+            clientAIState.engineReady
+              ? en
+                ? "Local model ready"
+                : "Mô hình đã sẵn sàng"
+              : en
+                ? "Could not load local model"
+                : "Chưa nạp được mô hình",
             model,
             clientAIState.engineReady ? "done" : "error",
           );
         }
         if (clientAIState.engineReady && clientAIState.engine) {
-          stage("local", "Mô hình trên máy đang soạn câu trả lời", model);
+          stage("local", en ? "Local model composing reply" : "Mô hình trên máy đang soạn câu trả lời", model);
           try {
             const chunks = await clientAIState.engine.chat.completions.create({
               messages: [
-                { role: "system", content: CLIENT_LLM_SYSTEM_PROMPT },
-                { role: "user", content: _buildGroundedWebLLMPrompt(question, grounded) },
+                { role: "system", content: en ? CLIENT_LLM_SYSTEM_PROMPT_EN : CLIENT_LLM_SYSTEM_PROMPT },
+                { role: "user", content: _buildGroundedWebLLMPrompt(question, grounded, requestLang) },
               ],
               temperature: 0.15,
               max_tokens: 420,
@@ -943,44 +1123,64 @@ export async function sendAIChatMessage() {
               text += chunk.choices?.[0]?.delta?.content || "";
               if (text.length > 18 && _isRefusalOrBrokenLLMReply(text)) break;
               if (text.trim()) {
-                activity.step("local", "Mô hình đã bắt đầu trả lời", model, "done");
+                activity.step(
+                  "local",
+                  en ? "Local model started streaming" : "Mô hình đã bắt đầu trả lời",
+                  model,
+                  "done",
+                );
                 receiveText(text);
               }
             }
             if (text.trim() && !_isRefusalOrBrokenLLMReply(text)) {
-              finishAnswer(text.trim(), "Đã trả lời trên máy", "done");
+              finishAnswer(text.trim(), en ? "Answered locally (WebLLM)" : "Đã trả lời trên máy", "done");
               return;
             }
           } catch {}
           activity.step(
             "local",
-            "Mô hình trên máy chưa hoàn thành",
-            "Chuyển sang câu trả lời từ kết quả quét.",
+            en ? "Local model did not finish" : "Mô hình trên máy chưa hoàn thành",
+            en ? "Falling back to grounded server dossier explainer." : "Chuyển sang câu trả lời từ kết quả quét.",
             "error",
           );
         }
       } else {
         activity.step(
           "local_check",
-          "Trình duyệt chưa sẵn sàng để chạy mô hình",
-          "Dùng kết quả quét từ máy chủ.",
+          en ? "Browser not ready for local model" : "Trình duyệt chưa sẵn sàng để chạy mô hình",
+          en ? "Using grounded server dossier explainer." : "Dùng kết quả quét từ máy chủ.",
           "error",
         );
       }
-      fallbackReason = "Mô hình trên máy chưa tạo được câu trả lời đầy đủ.";
+      fallbackReason = en
+        ? "Local model did not produce a complete response."
+        : "Mô hình trên máy chưa tạo được câu trả lời đầy đủ.";
       hadEngineFallback = true;
     }
-    activity.step("fallback", "Dùng câu trả lời từ kết quả quét", fallbackReason, "done");
-    finishAnswer(grounded, "Đã trả lời từ kết quả quét", hadEngineFallback ? "fallback" : "done");
+    activity.step(
+      "fallback",
+      en ? "Using grounded scan dossier" : "Dùng câu trả lời từ kết quả quét",
+      fallbackReason,
+      "done",
+    );
+    finishAnswer(
+      grounded,
+      en ? "Answered from scan dossier" : "Đã trả lời từ kết quả quét",
+      hadEngineFallback ? "fallback" : "done",
+    );
   } catch (err) {
     if (turn.signal.aborted) return;
     activity.step(
       pendingStep,
       pendingLabel,
-      err instanceof TypeError ? "Mất kết nối. Hãy gửi lại câu hỏi." : err.message,
+      err instanceof TypeError
+        ? en
+          ? "Connection lost. Please resend your question."
+          : "Mất kết nối. Hãy gửi lại câu hỏi."
+        : err.message,
       "error",
     );
-    activity.finish("Chưa có câu trả lời", "error");
+    activity.finish(en ? "No response received" : "Chưa có câu trả lời", "error");
   } finally {
     if (frame) cancelAnimationFrame(frame);
     if (activeChatTurn === turn) {

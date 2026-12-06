@@ -1124,6 +1124,7 @@ header {
   --icon-history: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M3 4v5h5M3.5 9a9 9 0 1 1 .1 6M12 8v5l3 2%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.8%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");
   --icon-hub: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0zm4-4V3m0 18v-5m-4-4H3m18 0h-5M12 3h.01m0 18h.01M3 12h.01m18 0h.01%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.8%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");
   --icon-info: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 11v6m0-10h.01%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.8%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");
+  --icon-language: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 3.6 9A14 14 0 0 1 12 21a14 14 0 0 1-3.6-9A14 14 0 0 1 12 3z%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.8%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");
   --icon-lightbulb: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M9 18v-2a6 6 0 1 1 6 0v2zm1 3h4%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.8%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");
   --icon-lock: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.8%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");
   --icon-manage_search: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M3 6h12M3 10h6m-6 4h5m10 0a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm-1 3 4 4%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.8%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");
@@ -1267,6 +1268,9 @@ header {
 }
 [data-icon="info"] {
   --icon-start: var(--icon-info);
+}
+[data-icon="language"] {
+  --icon-start: var(--icon-language);
 }
 [data-icon="lightbulb"] {
   --icon-start: var(--icon-lightbulb);
@@ -1610,15 +1614,12 @@ morph-icon > svg {
 }
 
 #toast-container {
-  --toast-safe-area-bottom: env(safe-area-inset-bottom, 0px);
-  --toast-bottom-offset: max(1rem, var(--toast-safe-area-bottom));
   position: fixed;
   top: auto;
   right: 1rem;
-  bottom: var(--toast-bottom-offset);
+  bottom: max(1rem, env(safe-area-inset-bottom, 0px));
   left: auto;
-  inset: auto 1rem var(--toast-bottom-offset) auto;
-  box-sizing: border-box;
+  inset: auto 1rem max(1rem, env(safe-area-inset-bottom, 0px)) auto;
   margin: 0;
   padding: 0.25rem;
   border: 0;
@@ -1627,8 +1628,8 @@ morph-icon > svg {
   inline-size: min(24rem, calc(100% - 2rem));
   height: auto;
   block-size: auto;
-  max-height: calc(100vh - var(--toast-bottom-offset) - 1rem);
-  max-block-size: calc(100dvh - var(--toast-bottom-offset) - 1rem);
+  max-height: calc(100vh - 2rem);
+  max-block-size: calc(100dvh - 2rem);
   overflow-x: visible;
   overflow-y: auto;
   pointer-events: none;
@@ -2451,6 +2452,29 @@ th .sort-indicator[data-morph-ready],
   .ring-white {
     --tw-ring-color: var(--surface-card);
   }
+}
+
+#xai-proof-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 0.5rem;
+}
+
+.xai-proof-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.65rem;
+  background: var(--surface-elevated);
+  border: 1px solid var(--neu-rim);
+  box-shadow: var(--neu-raised-sm);
+  min-width: 0;
+}
+
+.xai-proof-chip[data-measured="0"] .xai-proof-val {
+  color: var(--text-outline);
+  font-weight: 600;
 }
 
 @media (pointer: coarse) {

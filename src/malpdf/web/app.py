@@ -24,9 +24,11 @@ from malpdf.cdr.engine import PDFDisarmer
 from malpdf.gateway.mail_filter import EmailInspectionReport, MailGatewayFilter
 from malpdf.scanner.ai_explainer import (
     CLIENT_LLM_SYSTEM_PROMPT,
+    CLIENT_LLM_SYSTEM_PROMPT_EN,
     DEFAULT_WEBLLM_MODEL,
     FALLBACK_WEBLLM_MODEL,
     AIThreatExplainer,
+    normalize_lang,
 )
 from malpdf.scanner.engine import MalPDFScannerEngine
 from malpdf.web.cloud_chat import cloud_answer_with_model, cloud_stream_response
@@ -359,16 +361,18 @@ def ai_chat_about_scan(payload: dict[str, Any]) -> dict[str, Any] | Response:
         if job.cdr_audit is not None and hasattr(job.cdr_audit, "to_dict")
         else (job.cdr_audit if isinstance(job.cdr_audit, dict) else None)
     )
-    answer = ai_explainer.answer_question(scan_dict, question, cdr_audit=cdr_dict)
-    compact_ctx = ai_explainer.build_compact_llm_context(scan_dict, cdr_audit=cdr_dict)
+    lang = normalize_lang(payload.get("lang"))
+    system_prompt = CLIENT_LLM_SYSTEM_PROMPT_EN if lang == "en" else CLIENT_LLM_SYSTEM_PROMPT
+    answer = ai_explainer.answer_question(scan_dict, question, cdr_audit=cdr_dict, lang=lang)
+    compact_ctx = ai_explainer.build_compact_llm_context(scan_dict, cdr_audit=cdr_dict, lang=lang)
     resolved_model: str | None = None
     if cloud_requested:
         if payload.get("stream") is True:
-            stream = cloud_stream_response(question, compact_ctx, CLIENT_LLM_SYSTEM_PROMPT)
+            stream = cloud_stream_response(question, compact_ctx, system_prompt)
             if stream is None:
                 raise HTTPException(status_code=503, detail="cloud_ai_unavailable")
             return stream
-        cloud_result = cloud_answer_with_model(question, compact_ctx, CLIENT_LLM_SYSTEM_PROMPT)
+        cloud_result = cloud_answer_with_model(question, compact_ctx, system_prompt)
         if cloud_result is None:
             raise HTTPException(status_code=503, detail="cloud_ai_unavailable")
         answer, resolved_model = cloud_result
@@ -376,11 +380,12 @@ def ai_chat_about_scan(payload: dict[str, Any]) -> dict[str, Any] | Response:
         "scan_id": job.scan_id,
         "file_name": job.file_name,
         "question": question,
+        "lang": lang,
         "answer": answer,
         "mode": "cloud" if cloud_requested else "deterministic_fallback",
         "model": resolved_model if cloud_requested else None,
         "llm_compact_context": compact_ctx,
-        "llm_system_prompt": CLIENT_LLM_SYSTEM_PROMPT,
+        "llm_system_prompt": system_prompt,
         "preferred_webllm_model": DEFAULT_WEBLLM_MODEL,
         "fallback_webllm_model": FALLBACK_WEBLLM_MODEL,
     }

@@ -42,6 +42,7 @@ def _combined_frontend_text() -> str:
     for asset_path in (
         "/assets/dashboard-theme.css",
         "/assets/dashboard-core.js",
+        "/assets/dashboard-i18n.js",
         "/assets/dashboard-ai.js",
         "/assets/dashboard-graph.js",
         "/assets/dashboard-app.js",
@@ -528,3 +529,68 @@ def test_soft_ui_tokens_pipeline_overview_and_unified_copy() -> None:
     assert 'id="siem-avg-lat">Chưa đo</span>' in template
     assert 'font-mono num block mt-1" id="siem-avg-lat"' not in template
     assert "dashboard-*.js" in tailwind_cfg
+
+
+def test_scan_and_chat_bilingual_en_vi_contracts() -> None:
+    threat_res = _scan_fixture("threat")
+    assert threat_res.status_code == 200, threat_res.text
+    threat_data = threat_res.json()
+    threat_id = threat_data["scan_id"]
+
+    benign_res = _scan_fixture("benign")
+    assert benign_res.status_code == 200, benign_res.text
+    benign_data = benign_res.json()
+
+    for payload in (threat_data, benign_data):
+        ai_exp = payload["ai_threat_explanation"]
+        assert set(ai_exp["i18n"].keys()) == {"vi", "en"}
+        assert "i18n" not in ai_exp["i18n"]["vi"]
+        assert "i18n" not in ai_exp["i18n"]["en"]
+        assert ai_exp["i18n"]["en"]["executive_summary"]
+        dossier = payload["forensic_dossier"]
+        assert isinstance(dossier["trigger_objects"], list)
+        assert isinstance(dossier["threat_scripts"], list)
+        assert isinstance(dossier["signature_matches"], list)
+        assert isinstance(dossier["js_semantics"], dict)
+        assert isinstance(dossier["codec_anomalies"], list)
+        assert isinstance(dossier["codec_inspection_limits"], list)
+        assert isinstance(dossier["qr_analysis"], dict) and dossier["qr_analysis"].get("coverage_complete") is True
+        assert isinstance(dossier["differential_analysis"], dict)
+        assert isinstance(dossier["polyglot_analysis"], dict)
+        assert isinstance(dossier["phishing_analysis"], dict)
+        assert isinstance(dossier["encryption_analysis"], dict)
+        assert dossier["xai_coverage"]["nodes_total"] > 0
+        assert isinstance(payload["prediction_blockers"], list)
+
+    vi_default = client.post("/api/ai/chat", json={"scan_id": threat_id, "question": "hello"})
+    assert vi_default.status_code == 200
+    assert vi_default.json()["lang"] == "vi"
+    assert "Xin chào" in vi_default.json()["answer"]
+
+    vi_none = client.post("/api/ai/chat", json={"scan_id": threat_id, "question": "hello", "lang": None})
+    assert vi_none.status_code == 200
+    assert vi_none.json()["lang"] == "vi"
+    assert "Xin chào" in vi_none.json()["answer"]
+
+    vi_unsupported = client.post("/api/ai/chat", json={"scan_id": threat_id, "question": "hello", "lang": "fr"})
+    assert vi_unsupported.status_code == 200
+    assert vi_unsupported.json()["lang"] == "vi"
+    assert "Xin chào" in vi_unsupported.json()["answer"]
+
+    en_hello = client.post("/api/ai/chat", json={"scan_id": threat_id, "question": "hello", "lang": "en"})
+    assert en_hello.status_code == 200
+    en_hello_json = en_hello.json()
+    assert en_hello_json["lang"] == "en"
+    assert "Hello" in en_hello_json["answer"]
+    assert "Xin chào" not in en_hello_json["answer"]
+    assert "concisely and clearly in English" in en_hello_json["llm_system_prompt"]
+
+    en_risk = client.post(
+        "/api/ai/chat",
+        json={"scan_id": threat_id, "question": "What risks apply if I open this PDF?", "lang": "en"},
+    )
+    assert en_risk.status_code == 200
+    en_risk_json = en_risk.json()
+    assert en_risk_json["lang"] == "en"
+    assert threat_data["verdict"] in en_risk_json["answer"]
+    assert not any(ch in en_risk_json["answer"] for ch in "ăâđêôơưĂÂĐÊÔƠƯáàảãạéèẻẽẹíìỉĩịóòỏõọúùủũụýỳỷỹỵ")
