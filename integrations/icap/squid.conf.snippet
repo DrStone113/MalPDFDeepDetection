@@ -1,0 +1,23 @@
+# Include in /etc/squid/squid.conf to inspect PDF traffic via MalPDF ICAP/1.0
+
+icap_enable on
+icap_preview_enable on
+icap_preview_size 1024
+icap_206_enable off
+icap_persistent_connections on
+icap_send_client_ip on
+icap_send_client_username off
+
+# Fail-closed (bypass=0): never deliver unscanned PDFs if the ICAP daemon is down
+icap_service malpdf_resp respmod_precache bypass=0 icap://127.0.0.1:1344/malpdf
+icap_service malpdf_req  reqmod_precache  bypass=0 icap://127.0.0.1:1344/malpdf
+
+# Inspect declared PDFs (or replace with "allow all" to catch PDF magic bytes served under other MIME types)
+acl malpdf_resp_pdf rep_mime_type -i ^application/pdf$
+acl malpdf_req_pdf  req_mime_type -i ^application/pdf$
+
+adaptation_access malpdf_resp allow malpdf_resp_pdf
+adaptation_access malpdf_resp deny all
+
+adaptation_access malpdf_req allow malpdf_req_pdf
+adaptation_access malpdf_req deny all
