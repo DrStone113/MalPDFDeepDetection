@@ -689,15 +689,15 @@ function _syncGraphControlsUI() {
     if (graphThreatOnlyFilter) {
       statusPill.textContent = en ? `${layoutText} · Suspicious branches` : `${layoutText} · Chỉ nhánh nguy hiểm`;
       statusPill.className =
-        "px-1.5 py-0.5 rounded-md bg-red-50 text-error border border-red-200 text-[11px] font-bold whitespace-nowrap";
+        "px-1.5 py-0.5 rounded-md bg-red-50 text-error border border-red-200 text-[11px] font-bold truncate min-w-0";
     } else if (!graphCompactPages) {
       statusPill.textContent = en ? `${layoutText} · All pages` : `${layoutText} · Đủ trang`;
       statusPill.className =
-        "px-1.5 py-0.5 rounded-md bg-blue-50 text-primary-container border border-blue-200/80 text-[11px] font-bold whitespace-nowrap";
+        "px-1.5 py-0.5 rounded-md bg-blue-50 text-primary-container border border-blue-200/80 text-[11px] font-bold truncate min-w-0";
     } else {
       statusPill.textContent = layoutText;
       statusPill.className =
-        "px-1.5 py-0.5 rounded-md bg-blue-50 text-primary-container border border-blue-200/80 text-[11px] font-bold whitespace-nowrap";
+        "px-1.5 py-0.5 rounded-md bg-blue-50 text-primary-container border border-blue-200/80 text-[11px] font-bold truncate min-w-0";
     }
   }
 }
