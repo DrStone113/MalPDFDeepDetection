@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse
 import pymupdf as fitz
 import torch
 
+from malpdf.api_v1.router import build_api_v1_router, enrich_session_audit_events, render_siem_export_response
 from malpdf.cdr.engine import PDFDisarmer
 from malpdf.gateway.mail_filter import EmailInspectionReport, MailGatewayFilter
 from malpdf.scanner.ai_explainer import (
@@ -55,6 +56,13 @@ ai_explainer = AIThreatExplainer()
 QUARANTINE_DIR = os.environ.get("MALPDF_QUARANTINE_DIR", "data/quarantine")
 session_registry = BrowserSessionRegistry(QUARANTINE_DIR)
 app.router.route_class = session_route_class(session_registry)
+api_v1_router = build_api_v1_router(
+    lambda: scanner,
+    lambda: disarmer,
+    lambda: MAX_UPLOAD_BYTES,
+    lambda: QUARANTINE_DIR,
+)
+app.include_router(api_v1_router)
 
 
 SERVICE_STARTED_AT = time.time()
@@ -751,6 +759,16 @@ def get_siem_audit_logs() -> dict[str, Any]:
             "avg_latency_ms": avg_lat,
         },
     }
+
+
+@app.get("/api/audit/export")
+def export_session_audit_siem(
+    format: str = Query(default="cef"),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> Response:
+    session = current_session()
+    logs = session.store.get_audit_logs(limit=limit)
+    return render_siem_export_response(enrich_session_audit_events(logs, session.store), format)
 
 
 @app.get("/api/report/export")

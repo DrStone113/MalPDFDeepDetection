@@ -72,7 +72,7 @@ def run_production_server() -> None:
     start_9router_sidecar_if_enabled()
     port = int(os.environ.get("GRADIO_SERVER_PORT", os.environ.get("PORT", "7860")))
     if gr is not None and demo is not None:
-        from web_service import production_router
+        from web_service import api_v1_router, production_router
 
         launch_params = inspect.signature(demo.launch).parameters
         launch_kwargs: dict[str, object] = {
@@ -92,7 +92,7 @@ def run_production_server() -> None:
         if gradio_app is None:
             raise RuntimeError("gradio_server_app_unavailable")
 
-        gradio_app.router.routes[0:0] = list(production_router.routes)
+        gradio_app.router.routes[0:0] = list(api_v1_router.routes) + list(production_router.routes)
         demo.block_thread()
     else:
         import uvicorn

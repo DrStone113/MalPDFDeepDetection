@@ -30,6 +30,7 @@ for candidate_src in (PROD_ROOT / "src", REPO_ROOT / "src"):
 if str(PROD_ROOT) not in sys.path:
     sys.path.insert(0, str(PROD_ROOT))
 
+from malpdf.api_v1.router import build_api_v1_router, enrich_session_audit_events, render_siem_export_response
 from malpdf.cdr.engine import PDFDisarmer
 from malpdf.gateway.mail_filter import EmailInspectionReport, MailGatewayFilter
 from malpdf.scanner.ai_explainer import (
@@ -803,6 +804,16 @@ def get_siem_audit_logs() -> dict[str, Any]:
     }
 
 
+@production_router.get("/api/audit/export")
+def export_session_audit_siem(
+    format: str = Query(default="cef"),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> Response:
+    session = current_session()
+    logs = session.store.get_audit_logs(limit=limit)
+    return render_siem_export_response(enrich_session_audit_events(logs, session.store), format)
+
+
 @production_router.get("/api/report/export")
 def export_forensic_report(scan_id: str | None = None) -> Response:
     job = _get_active_or_latest_job(scan_id)
@@ -835,5 +846,13 @@ def export_forensic_report(scan_id: str | None = None) -> Response:
     )
 
 
+api_v1_router = build_api_v1_router(
+    lambda: scanner,
+    lambda: disarmer,
+    lambda: MAX_UPLOAD_BYTES,
+    lambda: QUARANTINE_DIR,
+)
+
 app = FastAPI(title="MalPDF DeepDetection Production ONNX")
+app.include_router(api_v1_router)
 app.include_router(production_router)
