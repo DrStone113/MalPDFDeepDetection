@@ -47,25 +47,29 @@
       </div>
 
       <nav id="primary-tablist" role="tablist" aria-label="Chức năng chính" data-i18n-aria-label="nav_aria" class="scroller-fade flex items-center overflow-x-auto no-scrollbar max-w-full min-w-0 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl gap-0.5 2xl:gap-1 text-xs 2xl:text-sm font-medium order-3 xl:order-2 w-full xl:w-auto justify-start">
-        <button id="tab-scan" aria-current="true" type="button" role="tab" aria-controls="view-scan" data-tab="scan" aria-selected="true" tabindex="0" class="nav-tab-active px-2.5 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-scan" aria-current="true" type="button" role="tab" aria-controls="view-scan" data-tab="scan" aria-selected="true" tabindex="0" class="nav-tab-active px-2 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[17px]" data-icon="find_in_page" aria-hidden="true"></span>
           <span data-i18n="tab_scan">Quét tệp PDF</span>
         </button>
-        <button id="tab-graph" type="button" role="tab" aria-controls="view-graph" data-tab="graph" aria-selected="false" tabindex="-1" class="px-2.5 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-graph" type="button" role="tab" aria-controls="view-graph" data-tab="graph" aria-selected="false" tabindex="-1" class="px-2 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[17px]" data-icon="hub" aria-hidden="true"></span>
           <span data-i18n="tab_graph">Sơ đồ cấu trúc</span>
         </button>
-        <button id="tab-cdr" type="button" role="tab" aria-controls="view-cdr" data-tab="cdr" aria-selected="false" tabindex="-1" class="px-2.5 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-cdr" type="button" role="tab" aria-controls="view-cdr" data-tab="cdr" aria-selected="false" tabindex="-1" class="px-2 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[17px]" data-icon="healing" aria-hidden="true"></span>
           <span data-i18n="tab_cdr">Làm sạch tệp</span>
         </button>
-        <button id="tab-mail" type="button" role="tab" aria-controls="view-mail" data-tab="mail" aria-selected="false" tabindex="-1" class="px-2.5 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-mail" type="button" role="tab" aria-controls="view-mail" data-tab="mail" aria-selected="false" tabindex="-1" class="px-2 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[17px]" data-icon="mark_email_read" aria-hidden="true"></span>
           <span data-i18n="tab_mail">Kiểm tra Email</span>
         </button>
-        <button id="tab-siem" type="button" role="tab" aria-controls="view-siem" data-tab="siem" aria-selected="false" tabindex="-1" class="px-2.5 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+        <button id="tab-siem" type="button" role="tab" aria-controls="view-siem" data-tab="siem" aria-selected="false" tabindex="-1" class="px-2 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
           <span class="material-symbols-outlined text-[17px]" data-icon="receipt_long" aria-hidden="true"></span>
           <span data-i18n="tab_siem">Nhật ký &amp; Cách ly</span>
+        </button>
+        <button id="tab-integrations" type="button" role="tab" aria-controls="view-integrations" data-tab="integrations" aria-selected="false" tabindex="-1" class="px-2 2xl:px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface motion-safe:transition-colors flex items-center gap-1.5 motion-safe:active:scale-95 whitespace-nowrap shrink-0">
+          <span class="material-symbols-outlined text-[17px]" data-icon="terminal" aria-hidden="true"></span>
+          <span data-i18n="tab_integrations">Tích hợp &amp; API</span>
         </button>
       </nav>
 
@@ -1526,6 +1530,393 @@
         </div>
 
       </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- TAB 6: INTEGRATIONS & API HUB              -->
+    <!-- ========================================== -->
+    <div id="view-integrations" role="tabpanel" aria-labelledby="tab-integrations" tabindex="0" hidden class="hidden space-y-5">
+
+      <!-- Header & OpenAPI Quick Links + Section A: 4 Channel Status Cards -->
+      <section class="glass-card rounded-xl p-5 sm:p-6 space-y-5">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-lg bg-blue-50 border border-blue-200/70 text-primary-container flex items-center justify-center font-bold morphicon neu-icon-well shrink-0">
+                <span class="material-symbols-outlined text-[20px]" data-icon="terminal" aria-hidden="true"></span>
+              </div>
+              <h2 class="font-bold text-xl text-on-surface" data-i18n="integ_title">Trung tâm Tích hợp &amp; API Doanh nghiệp</h2>
+            </div>
+            <p class="text-xs text-on-surface-variant mt-1.5 leading-relaxed" data-i18n="integ_subtitle">
+              Kết nối trực tiếp bộ máy quét PDF-TransGraph v4.2 và làm sạch CDR với REST API v1, SDK, CI/CD SARIF, Cổng Email/ICAP, SIEM và tiện ích trình duyệt.
+            </p>
+            <div class="flex flex-wrap items-center gap-2 mt-2.5 text-xs">
+              <span id="integ-meta-status" class="integ-status-pill" data-state="checking" data-i18n="integ_status_checking">ĐANG KIỂM TRA</span>
+              <span class="px-2.5 py-1 rounded-lg text-[11px] neu-well text-on-surface-variant">
+                <span data-i18n="integ_auth_label">Chế độ xác thực:</span>
+                <strong id="integ-meta-auth" class="text-on-surface font-semibold">--</strong>
+              </span>
+              <span class="px-2.5 py-1 rounded-lg text-[11px] neu-well text-on-surface-variant">
+                <span data-i18n="integ_model_label">Mô hình:</span>
+                <strong id="integ-meta-model" class="text-on-surface font-mono font-semibold">--</strong>
+              </span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <a href="/api/v1/docs" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition inline-flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[15px] text-primary-container" data-icon="description" aria-hidden="true"></span>
+              <span data-i18n="integ_docs_btn">Tài liệu OpenAPI</span>
+            </a>
+            <a href="/api/v1/openapi.json" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition inline-flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[15px] text-primary-container" data-icon="route" aria-hidden="true"></span>
+              <span data-i18n="integ_schema_btn">Lược đồ JSON</span>
+            </a>
+            <button type="button" id="btn-refresh-integrations" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-primary-container hover:bg-primary text-white transition inline-flex items-center gap-1.5 active:scale-95">
+              <span class="material-symbols-outlined text-[15px]" data-icon="refresh" aria-hidden="true"></span>
+              <span data-i18n="btn_refresh">Làm mới</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Section A: 4 Soft-UI Live Channel Status Cards -->
+        <div class="space-y-2.5">
+          <div class="flex items-center gap-1.5 text-xs font-bold text-outline uppercase tracking-wide">
+            <span class="material-symbols-outlined text-[16px] text-primary-container" data-icon="check_circle" aria-hidden="true"></span>
+            <span data-i18n="integ_channels_heading">Trạng thái trực tiếp các kênh tích hợp</span>
+          </div>
+          <div class="integ-channel-grid">
+            <article class="p-4 rounded-xl border border-slate-200 neu-raised-tile flex flex-col justify-between gap-2.5 min-w-0">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-8 h-8 rounded-lg neu-icon-well text-primary-container inline-flex items-center justify-center shrink-0">
+                      <span class="material-symbols-outlined text-[17px]" data-icon="bolt" aria-hidden="true"></span>
+                    </span>
+                    <h3 class="text-xs sm:text-sm font-bold text-on-surface truncate" data-i18n="integ_card_rest_title">REST API v1 &amp; SDK</h3>
+                  </div>
+                  <span id="integ-card-status-rest" class="integ-status-pill" data-state="checking">CHECKING</span>
+                </div>
+                <p class="text-xs text-on-surface-variant leading-relaxed" data-i18n="integ_card_rest_desc">
+                  Quét không trạng thái, làm sạch PDF tại chỗ và kiểm tra .eml qua HTTP/JSON, Python &amp; JS SDK.
+                </p>
+              </div>
+              <div class="space-y-1.5 pt-1 border-t border-slate-200">
+                <p id="integ-card-meta-rest" class="text-[11px] text-outline font-medium break-words">--</p>
+                <div id="integ-card-badges-rest" class="flex flex-wrap gap-1"></div>
+              </div>
+            </article>
+
+            <article class="p-4 rounded-xl border border-slate-200 neu-raised-tile flex flex-col justify-between gap-2.5 min-w-0">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-8 h-8 rounded-lg neu-icon-well text-primary-container inline-flex items-center justify-center shrink-0">
+                      <span class="material-symbols-outlined text-[17px]" data-icon="terminal" aria-hidden="true"></span>
+                    </span>
+                    <h3 class="text-xs sm:text-sm font-bold text-on-surface truncate" data-i18n="integ_card_cli_title">CLI, Folder Guard &amp; SARIF</h3>
+                  </div>
+                  <span id="integ-card-status-cli" class="integ-status-pill" data-state="checking">CHECKING</span>
+                </div>
+                <p class="text-xs text-on-surface-variant leading-relaxed" data-i18n="integ_card_cli_desc">
+                  Quét tự động trong GitHub/GitLab CI xuất SARIF 2.1.0 và giám sát thư mục tự làm sạch.
+                </p>
+              </div>
+              <div class="space-y-1.5 pt-1 border-t border-slate-200">
+                <p id="integ-card-meta-cli" class="text-[11px] text-outline font-medium break-words">--</p>
+                <div id="integ-card-badges-cli" class="flex flex-wrap gap-1"></div>
+              </div>
+            </article>
+
+            <article class="p-4 rounded-xl border border-slate-200 neu-raised-tile flex flex-col justify-between gap-2.5 min-w-0">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-8 h-8 rounded-lg neu-icon-well text-tertiary inline-flex items-center justify-center shrink-0">
+                      <span class="material-symbols-outlined text-[17px]" data-icon="mark_email_read" aria-hidden="true"></span>
+                    </span>
+                    <h3 class="text-xs sm:text-sm font-bold text-on-surface truncate" data-i18n="integ_card_daemons_title">SMTP Relay &amp; ICAP Proxy</h3>
+                  </div>
+                  <span id="integ-card-status-daemons" class="integ-status-pill" data-state="checking">CHECKING</span>
+                </div>
+                <p class="text-xs text-on-surface-variant leading-relaxed" data-i18n="integ_card_daemons_desc">
+                  Chặn lọc trực tuyến Postfix ESMTP (10025→10026) và máy chủ Squid ICAP RFC 3507 (:1344).
+                </p>
+              </div>
+              <div class="space-y-1.5 pt-1 border-t border-slate-200">
+                <p id="integ-card-meta-daemons" class="text-[11px] text-outline font-medium break-words">--</p>
+                <div id="integ-card-badges-daemons" class="flex flex-wrap gap-1"></div>
+              </div>
+            </article>
+
+            <article class="p-4 rounded-xl border border-slate-200 neu-raised-tile flex flex-col justify-between gap-2.5 min-w-0">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-8 h-8 rounded-lg neu-icon-well text-primary-container inline-flex items-center justify-center shrink-0">
+                      <span class="material-symbols-outlined text-[17px]" data-icon="hub" aria-hidden="true"></span>
+                    </span>
+                    <h3 class="text-xs sm:text-sm font-bold text-on-surface truncate" data-i18n="integ_card_ext_title">Chrome MV3, SIEM &amp; Webhook</h3>
+                  </div>
+                  <span id="integ-card-status-ext" class="integ-status-pill" data-state="checking">CHECKING</span>
+                </div>
+                <p class="text-xs text-on-surface-variant leading-relaxed" data-i18n="integ_card_ext_desc">
+                  Tiện ích trình duyệt quét liên kết PDF, xuất nhật ký CEF/Syslog/OCSF/STIX và ký HMAC-SHA256.
+                </p>
+              </div>
+              <div class="space-y-1.5 pt-1 border-t border-slate-200">
+                <p id="integ-card-meta-ext" class="text-[11px] text-outline font-medium break-words">--</p>
+                <div id="integ-card-badges-ext" class="flex flex-wrap gap-1"></div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section B: Live Session SIEM Exporter & Dry-Run HMAC Webhook Signer -->
+      <div class="integ-two-col">
+
+        <!-- Live Session SIEM Preview -->
+        <section class="glass-card rounded-xl p-5 space-y-4 min-w-0">
+          <div class="flex items-start gap-2.5">
+            <div class="w-9 h-9 rounded-lg neu-icon-well text-primary-container flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[18px]" data-icon="receipt_long" aria-hidden="true"></span>
+            </div>
+            <div class="min-w-0">
+              <h3 class="font-bold text-base text-on-surface" data-i18n="integ_siem_title">Xuất nhật ký SIEM trực tiếp theo phiên</h3>
+              <p class="text-xs text-on-surface-variant mt-0.5 leading-relaxed" data-i18n="integ_siem_subtitle">
+                Xem trước và tải xuống các sự kiện kiểm tra của riêng phiên hiện tại theo 4 chuẩn SIEM/SOAR.
+              </p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div role="group" aria-label="Chọn định dạng xuất SIEM" data-i18n-aria-label="integ_siem_format_aria" class="flex flex-wrap items-center gap-1.5">
+              <button type="button" data-siem-format="cef" aria-pressed="true" class="integ-format-btn neu-raised-control px-2.5 py-1 rounded-lg text-xs font-bold transition">CEF</button>
+              <button type="button" data-siem-format="syslog" aria-pressed="false" class="integ-format-btn neu-raised-control px-2.5 py-1 rounded-lg text-xs font-bold transition">Syslog</button>
+              <button type="button" data-siem-format="ocsf" aria-pressed="false" class="integ-format-btn neu-raised-control px-2.5 py-1 rounded-lg text-xs font-bold transition">OCSF</button>
+              <button type="button" data-siem-format="stix" aria-pressed="false" class="integ-format-btn neu-raised-control px-2.5 py-1 rounded-lg text-xs font-bold transition">STIX 2.1</button>
+            </div>
+            <button type="button" id="btn-download-siem-format" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-on-surface border border-slate-200 transition inline-flex items-center gap-1.5 active:scale-95">
+              <span class="material-symbols-outlined text-[15px] text-primary-container" data-icon="download" aria-hidden="true"></span>
+              <span data-i18n="integ_siem_download">Tải tệp SIEM</span>
+            </button>
+          </div>
+
+          <div class="integ-code-box">
+            <div class="integ-code-bar">
+              <span id="integ-siem-active-label" class="text-[11px] font-mono text-slate-300 truncate">GET /api/audit/export?format=cef&amp;limit=50 · CEF</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="integ-siem-output" aria-label="Sao chép dữ liệu xuất SIEM" data-i18n-aria-label="integ_siem_copy_aria">
+                  <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre class="integ-code-pre integ-code-pre--wrap" tabindex="0"><code id="integ-siem-output"></code></pre>
+          </div>
+        </section>
+
+        <!-- Dry-Run HMAC-SHA256 Webhook Signer -->
+        <section class="glass-card rounded-xl p-5 space-y-4 min-w-0">
+          <div class="flex items-start gap-2.5">
+            <div class="w-9 h-9 rounded-lg neu-icon-well text-primary-container flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[18px]" data-icon="shield" aria-hidden="true"></span>
+            </div>
+            <div class="min-w-0">
+              <h3 class="font-bold text-base text-on-surface" data-i18n="integ_webhook_title">Thử ký Webhook HMAC-SHA256 (Dry-Run)</h3>
+              <p class="text-xs text-on-surface-variant mt-0.5 leading-relaxed" data-i18n="integ_webhook_subtitle">
+                Tạo thử chữ ký X-MalPDF-Signature-256 và gói tin JSON an toàn (chỉ chạy thử, không lưu khóa vào trình duyệt).
+              </p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="space-y-1 min-w-0">
+              <label for="input-webhook-secret" class="text-[11px] font-semibold text-on-surface-variant flex items-center gap-1">
+                <span class="material-symbols-outlined text-[14px] text-primary-container" data-icon="lock" aria-hidden="true"></span>
+                <span data-i18n="integ_webhook_secret_label">Khóa bí mật HMAC (chỉ dùng trong phiên, không lưu)</span>
+              </label>
+              <input id="input-webhook-secret" type="text" autocomplete="off" spellcheck="false" class="integ-input font-mono" placeholder="malpdf-demo-hmac-key" data-i18n-placeholder="integ_webhook_secret_placeholder" />
+            </div>
+            <div class="space-y-1 min-w-0">
+              <label for="select-webhook-event" class="text-[11px] font-semibold text-on-surface-variant block" data-i18n="integ_webhook_event_label">Loại sự kiện Webhook</label>
+              <select id="select-webhook-event" class="w-full px-3 py-2 rounded-lg text-xs font-semibold border border-slate-200 text-on-surface neu-raised-control">
+                <option value="THREAT_DETECTED" data-i18n="integ_webhook_event_threat">THREAT_DETECTED — Phát hiện PDF độc hại</option>
+                <option value="DISARM_COMPLETED" data-i18n="integ_webhook_event_disarm">DISARM_COMPLETED — Làm sạch CDR hoàn tất</option>
+                <option value="QUARANTINE_ISOLATED" data-i18n="integ_webhook_event_quarantine">QUARANTINE_ISOLATED — Cách ly tệp gốc</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <button type="button" id="btn-webhook-dryrun" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-primary-container hover:bg-primary text-white transition inline-flex items-center gap-1.5 active:scale-95">
+              <span class="material-symbols-outlined text-[15px]" data-icon="send" aria-hidden="true"></span>
+              <span data-i18n="integ_webhook_btn">Chạy thử ký HMAC</span>
+            </button>
+            <div class="px-2.5 py-1 rounded-lg neu-well text-[11px] text-on-surface-variant flex items-center gap-1.5 min-w-0 max-w-full">
+              <span class="material-symbols-outlined text-[14px] text-tertiary shrink-0" data-icon="verified" aria-hidden="true"></span>
+              <span class="shrink-0" data-i18n="integ_webhook_sig_label">Chữ ký X-MalPDF-Signature-256:</span>
+              <code id="integ-webhook-signature" class="font-mono font-bold text-on-surface truncate">--</code>
+            </div>
+          </div>
+
+          <div class="integ-code-box">
+            <div class="integ-code-bar">
+              <span class="text-[11px] font-mono text-slate-300 truncate">POST /api/v1/webhook/test · dry_run=true</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="integ-webhook-output" aria-label="Sao chép gói tin Webhook đã ký" data-i18n-aria-label="integ_webhook_copy_aria">
+                  <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre class="integ-code-pre integ-code-pre--wrap" tabindex="0"><code id="integ-webhook-output"></code></pre>
+          </div>
+        </section>
+
+      </div>
+
+      <!-- Section C: 5-Channel Copy-Ready Integration Blueprints -->
+      <section class="glass-card rounded-xl p-5 sm:p-6 space-y-4">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="flex items-start gap-2.5 min-w-0">
+            <div class="w-9 h-9 rounded-lg neu-icon-well text-primary-container flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[18px]" data-icon="tune" aria-hidden="true"></span>
+            </div>
+            <div class="min-w-0">
+              <h3 class="font-bold text-base text-on-surface" data-i18n="integ_blueprints_title">Mẫu cấu hình &amp; mã tích hợp 5 kênh (sẵn sàng sao chép)</h3>
+              <p class="text-xs text-on-surface-variant mt-0.5 leading-relaxed" data-i18n="integ_blueprints_subtitle">
+                Tự động điền địa chỉ máy chủ hiện tại. Chọn từng kênh để sao chép lệnh cURL, SDK, CLI, Postfix/Squid hoặc Chrome MV3.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div id="integ-snippet-tablist" role="tablist" aria-label="Các kênh mẫu mã tích hợp" data-i18n-aria-label="integ_snippets_aria" class="scroller-fade flex items-center overflow-x-auto no-scrollbar max-w-full min-w-0 p-1 rounded-xl gap-1 text-xs font-semibold">
+          <button id="integ-tab-rest" type="button" role="tab" aria-controls="integ-panel-rest" data-tab="rest" aria-selected="true" tabindex="0" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+            <span class="material-symbols-outlined text-[15px]" data-icon="bolt" aria-hidden="true"></span>
+            <span data-i18n="integ_subtab_rest">REST API v1 &amp; cURL</span>
+          </button>
+          <button id="integ-tab-sdk" type="button" role="tab" aria-controls="integ-panel-sdk" data-tab="sdk" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+            <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+            <span data-i18n="integ_subtab_sdk">Python &amp; JS SDK</span>
+          </button>
+          <button id="integ-tab-cli" type="button" role="tab" aria-controls="integ-panel-cli" data-tab="cli" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+            <span class="material-symbols-outlined text-[15px]" data-icon="terminal" aria-hidden="true"></span>
+            <span data-i18n="integ_subtab_cli">CLI, Folder Guard &amp; SARIF</span>
+          </button>
+          <button id="integ-tab-daemons" type="button" role="tab" aria-controls="integ-panel-daemons" data-tab="daemons" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+            <span class="material-symbols-outlined text-[15px]" data-icon="mark_email_read" aria-hidden="true"></span>
+            <span data-i18n="integ_subtab_daemons">Postfix SMTP &amp; Squid ICAP</span>
+          </button>
+          <button id="integ-tab-chrome" type="button" role="tab" aria-controls="integ-panel-chrome" data-tab="chrome" aria-selected="false" tabindex="-1" class="px-3 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+            <span class="material-symbols-outlined text-[15px]" data-icon="cloud_done" aria-hidden="true"></span>
+            <span data-i18n="integ_subtab_chrome">Chrome Extension (MV3)</span>
+          </button>
+        </div>
+
+        <!-- Panel 1: REST API v1 & cURL -->
+        <div id="integ-panel-rest" role="tabpanel" aria-labelledby="integ-tab-rest" tabindex="0" class="space-y-3">
+          <div class="integ-code-box">
+            <div class="integ-code-bar">
+              <span class="text-[11px] font-mono text-slate-300 truncate">cURL · POST /api/v1/scan &amp; /api/v1/disarm?response_format=pdf</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="integ-code-rest" aria-label="Sao chép lệnh cURL REST API v1" data-i18n-aria-label="integ_copy_rest_aria">
+                  <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre class="integ-code-pre" tabindex="0"><code id="integ-code-rest"></code></pre>
+          </div>
+        </div>
+
+        <!-- Panel 2: Python & JS SDK -->
+        <div id="integ-panel-sdk" role="tabpanel" aria-labelledby="integ-tab-sdk" tabindex="0" hidden class="hidden space-y-3">
+          <div class="integ-two-col">
+            <div class="integ-code-box">
+              <div class="integ-code-bar">
+                <span class="text-[11px] font-mono text-slate-300 truncate">Python · integrations/sdk/python/malpdf_client.py</span>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="integ-code-sdk-py" aria-label="Sao chép mã Python SDK" data-i18n-aria-label="integ_copy_sdk_py_aria">
+                    <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+              <pre class="integ-code-pre" tabindex="0"><code id="integ-code-sdk-py"></code></pre>
+            </div>
+            <div class="integ-code-box">
+              <div class="integ-code-bar">
+                <span class="text-[11px] font-mono text-slate-300 truncate">JavaScript ESM · integrations/sdk/js/malpdf-client.mjs</span>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="integ-code-sdk-js" aria-label="Sao chép mã JavaScript SDK" data-i18n-aria-label="integ_copy_sdk_js_aria">
+                    <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+              <pre class="integ-code-pre" tabindex="0"><code id="integ-code-sdk-js"></code></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 3: CLI, Folder Guard & SARIF -->
+        <div id="integ-panel-cli" role="tabpanel" aria-labelledby="integ-tab-cli" tabindex="0" hidden class="hidden space-y-3">
+          <div class="integ-code-box">
+            <div class="integ-code-bar">
+              <span class="text-[11px] font-mono text-slate-300 truncate">CLI · malpdf guard-scan --sarif &amp; malpdf watch-dir</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="integ-code-cli" aria-label="Sao chép lệnh CLI, Folder Guard và SARIF" data-i18n-aria-label="integ_copy_cli_aria">
+                  <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre class="integ-code-pre" tabindex="0"><code id="integ-code-cli"></code></pre>
+          </div>
+        </div>
+
+        <!-- Panel 4: Postfix SMTP & Squid ICAP -->
+        <div id="integ-panel-daemons" role="tabpanel" aria-labelledby="integ-tab-daemons" tabindex="0" hidden class="hidden space-y-3">
+          <div class="integ-code-box">
+            <div class="integ-code-bar">
+              <span class="text-[11px] font-mono text-slate-300 truncate">Daemons · SMTP 10025→10026 &amp; ICAP :1344/malpdf</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="integ-code-daemons" aria-label="Sao chép lệnh Postfix SMTP và Squid ICAP" data-i18n-aria-label="integ_copy_daemons_aria">
+                  <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre class="integ-code-pre" tabindex="0"><code id="integ-code-daemons"></code></pre>
+          </div>
+        </div>
+
+        <!-- Panel 5: Chrome Extension (MV3) -->
+        <div id="integ-panel-chrome" role="tabpanel" aria-labelledby="integ-tab-chrome" tabindex="0" hidden class="hidden space-y-3">
+          <div class="p-3.5 rounded-xl neu-well space-y-1.5 text-xs text-on-surface-variant">
+            <p class="font-bold text-on-surface" data-i18n="integ_chrome_steps_title">Cài đặt nhanh Chrome / Edge Manifest V3</p>
+            <p data-i18n="integ_chrome_step1">1. Mở chrome://extensions (hoặc edge://extensions) và bật Chế độ nhà phát triển (Developer mode).</p>
+            <p data-i18n="integ_chrome_step2">2. Chọn Tải tiện ích đã giải nén (Load unpacked) và trỏ tới thư mục integrations/chrome_extension/.</p>
+            <p data-i18n="integ_chrome_step3">3. Dán địa chỉ máy chủ hiện tại bên dưới vào hộp thoại tiện ích để quét liên kết PDF và làm sạch CDR 1 chạm.</p>
+          </div>
+          <div class="integ-code-box">
+            <div class="integ-code-bar">
+              <span class="text-[11px] font-mono text-slate-300 truncate">Chrome MV3 · integrations/chrome_extension/</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="integ-code-chrome" aria-label="Sao chép hướng dẫn cài đặt Chrome Extension MV3" data-i18n-aria-label="integ_copy_chrome_aria">
+                  <span class="material-symbols-outlined text-[15px]" data-icon="description" aria-hidden="true"></span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre class="integ-code-pre" tabindex="0"><code id="integ-code-chrome"></code></pre>
+          </div>
+        </div>
+
+      </section>
     </div>
 
   </main>
