@@ -53,6 +53,7 @@ import {
   translateTaxonomyHead,
   translateTaxonomyOverview,
 } from "./dashboard-i18n.js";
+import { loadIntegrationsHub, relocalizeIntegrationsHub, wireIntegrationsHub } from "./dashboard-integrations.js";
 import { createMorph, defineMorphIcon } from "./morphicons-2.0.2.min.js";
 
 const MORPH_ICON_PATHS = {
@@ -160,7 +161,7 @@ function hydrateInitialMorphIcons() {
 }
 
 const MAIL_ACTIVE_JOB_LABEL = "Kiểm tra qua Email với PDF đang mở";
-const PRIMARY_TAB_ORDER = ["scan", "graph", "cdr", "mail", "siem"];
+const PRIMARY_TAB_ORDER = ["scan", "graph", "cdr", "mail", "siem", "integrations"];
 let redrawAmbientCanvas = null;
 
 function mailActiveJobLabel() {
@@ -392,6 +393,7 @@ function applyLanguage(nextLang, { persist = false } = {}) {
   }
   evaluateClientAIHardware();
   relocalizeAIChatWelcome();
+  relocalizeIntegrationsHub();
   for (const table of document.querySelectorAll("table[id]")) {
     syncTableMobileLabels(table);
     if (table.tBodies?.[0]) resortActiveTable(table.tBodies[0]);
@@ -3182,6 +3184,7 @@ async function switchTab(tab, { updateUrl = true, transition = true, fromTabButt
     if (selected === "vault") fetchQuarantineVault();
     else fetchSiemLogs();
   }
+  if (tab === "integrations") loadIntegrationsHub();
 }
 
 function switchEvidenceTab(tab) {
@@ -3360,6 +3363,7 @@ function wireDashboardEvents() {
     byId("ev-view-" + tab).addEventListener("beforematch", () => switchEvidenceTab(tab));
   }
   wireAIChatEvents();
+  wireIntegrationsHub({ wireTablist });
   wireScrollFades();
   wireSortableTables();
   wireDeferredVisibilityObservers();

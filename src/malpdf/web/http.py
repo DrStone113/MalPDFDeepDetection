@@ -18,6 +18,7 @@ STATIC_ASSETS: dict[str, tuple[str, str, bool]] = {
     "/assets/dashboard-i18n.js": ("dashboard-i18n.js", "text/javascript", False),
     "/assets/dashboard-ai.js": ("dashboard-ai.js", "text/javascript", False),
     "/assets/dashboard-graph.js": ("dashboard-graph.js", "text/javascript", False),
+    "/assets/dashboard-integrations.js": ("dashboard-integrations.js", "text/javascript", False),
     "/assets/dashboard-app.js": ("dashboard-app.js", "text/javascript", False),
     "/assets/morphicons-2.0.2.min.js": ("morphicons-2.0.2.min.js", "text/javascript", True),
     GRAPH_ASSET_PATH: ("vis-network-10.1.5.min.js", "text/javascript", True),
@@ -31,6 +32,7 @@ ASSET_VERSION_FILES = (
     "dashboard-i18n.js",
     "dashboard-ai.js",
     "dashboard-graph.js",
+    "dashboard-integrations.js",
     "dashboard-app.js",
 )
 API_CSP = "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"

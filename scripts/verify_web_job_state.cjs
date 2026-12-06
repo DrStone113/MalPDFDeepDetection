@@ -127,6 +127,19 @@ async function assertSelectOpenHoverElevation(page, selector) {
       await page.keyboard.press("Enter");
       await btn.click({ force: true });
     }
+    await page.locator("#tab-integrations").click();
+    await page.locator("#view-integrations").waitFor({ state: "visible" });
+    for (const [subTabSel, activePanelSel, hiddenPanelSel] of [
+      ["#integ-tab-sdk", "#integ-panel-sdk", "#integ-panel-rest"],
+      ["#integ-tab-cli", "#integ-panel-cli", "#integ-panel-sdk"],
+      ["#integ-tab-daemons", "#integ-panel-daemons", "#integ-panel-cli"],
+      ["#integ-tab-chrome", "#integ-panel-chrome", "#integ-panel-daemons"],
+      ["#integ-tab-rest", "#integ-panel-rest", "#integ-panel-chrome"],
+    ]) {
+      await page.locator(subTabSel).click();
+      await page.locator(activePanelSel).waitFor({ state: "visible" });
+      assert.equal(await page.locator(hiddenPanelSel).isHidden(), true);
+    }
     assert.deepEqual(idlePosts, []);
     assert.ok((await page.locator("#toast-container > div").count()) >= 3);
     assert.equal(
