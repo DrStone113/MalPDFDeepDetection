@@ -1610,29 +1610,65 @@ morph-icon > svg {
 }
 
 #toast-container {
+  --toast-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --toast-bottom-offset: max(1rem, var(--toast-safe-area-bottom));
   position: fixed;
-  inset: auto 1rem 1rem auto;
+  top: auto;
+  right: 1rem;
+  bottom: var(--toast-bottom-offset);
+  left: auto;
+  inset: auto 1rem var(--toast-bottom-offset) auto;
+  box-sizing: border-box;
   margin: 0;
   padding: 0.25rem;
   border: 0;
   background: transparent;
+  width: min(24rem, calc(100vw - 2rem));
   inline-size: min(24rem, calc(100% - 2rem));
-  max-block-size: calc(100dvh - 2rem);
-  overflow: visible;
+  height: auto;
+  block-size: auto;
+  max-height: calc(100vh - var(--toast-bottom-offset) - 1rem);
+  max-block-size: calc(100dvh - var(--toast-bottom-offset) - 1rem);
+  overflow-x: visible;
+  overflow-y: auto;
   pointer-events: none;
   z-index: 70;
 }
 
-#toast-container:is(:popover-open, :not([popover])) {
-  display: grid;
+#toast-container:empty {
+  display: none;
+}
+
+#toast-container:not(:empty):is(:popover-open, .\:popover-open, :not([popover])) {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  justify-content: safe flex-end;
+  align-items: stretch;
   gap: 0.625rem;
 }
 
 @supports not selector(:popover-open) {
-  #toast-container {
-    display: grid;
+  #toast-container:not(:empty) {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
     gap: 0.625rem;
   }
+}
+
+#toast-container > * {
+  flex: 0 0 auto;
+  height: auto;
+  block-size: auto;
+}
+
+#toast-container .toast-message {
+  min-width: 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .toast-progress {

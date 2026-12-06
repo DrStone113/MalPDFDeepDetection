@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 import hashlib
 import io
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 import time
 from typing import Any
@@ -397,32 +397,61 @@ def _preserved_document_state(
     return states
 
 
-def _walk_indirect_ids(roots: list[Any]) -> set[tuple[int, int]]:
-    pending = list(roots)
+_CDR_CONTAINERS = (pikepdf.Dictionary, pikepdf.Stream, pikepdf.Array)
+_CDR_MAX_CONTAINER_VISITS = 500_000
+_CDR_MAX_ELEMENT_SCANS = 2_500_000
+_CDR_MAX_INLINE_DEPTH = 128
+
+
+def _walk_indirect_ids(roots: Iterable[Any]) -> set[tuple[int, int]]:
     seen: set[tuple[int, int]] = set()
-    for _ in range(100000):
-        if not pending:
-            return seen
-        value = pending.pop()
-        if not isinstance(value, (pikepdf.Dictionary, pikepdf.Stream, pikepdf.Array)):
+    container_visits = 0
+    element_scans = 0
+    frames: list[tuple[Iterator[Any], pikepdf.Dictionary | pikepdf.Stream | None, int]] = [(iter(roots), None, 0)]
+    while frames:
+        top_iter, mapping, next_depth = frames[-1]
+        try:
+            item = next(top_iter)
+        except StopIteration:
+            frames.pop()
+            continue
+        element_scans += 1
+        if element_scans > _CDR_MAX_ELEMENT_SCANS:
+            raise ValueError("cdr_resource_traversal_limit")
+        if mapping is not None:
+            if item in {"/Parent", "/P"}:
+                continue
+            value = mapping[item]
+        else:
+            value = item
+        if not isinstance(value, _CDR_CONTAINERS):
             continue
         if value.is_indirect:
-            if value.objgen in seen:
+            objgen = value.objgen
+            if objgen in seen:
                 continue
-            seen.add(value.objgen)
-        if isinstance(value, pikepdf.Array):
-            pending.extend(value)
+            seen.add(objgen)
+            child_depth = 0
         else:
-            pending.extend(child for key, child in value.items() if key not in {"/Parent", "/P"})
-    raise ValueError("cdr_resource_traversal_limit")
+            child_depth = next_depth
+            if child_depth > _CDR_MAX_INLINE_DEPTH:
+                raise ValueError("cdr_resource_traversal_limit")
+        container_visits += 1
+        if container_visits > _CDR_MAX_CONTAINER_VISITS:
+            raise ValueError("cdr_resource_traversal_limit")
+        if isinstance(value, pikepdf.Array):
+            frames.append((iter(value), None, child_depth + 1))
+        else:
+            frames.append((iter(value), value, child_depth + 1))
+    return seen
 
 
 def _page_resource_ids(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
-    return _walk_indirect_ids([page.obj.get("/Resources") for page in pdf.pages])
+    return _walk_indirect_ids(page.obj.get("/Resources") for page in pdf.pages)
 
 
 def _retained_document_ids(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
-    return _walk_indirect_ids([pdf.Root, *(page.obj for page in pdf.pages)])
+    return _walk_indirect_ids(chain((pdf.Root,), (page.obj for page in pdf.pages)))
 
 
 def _active_keys(
@@ -432,14 +461,10 @@ def _active_keys(
     strict: bool = False,
     lure_phrases: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
-    pending = [(pdf.Root, "/Root", 0, False)] + [
-        (obj, f"{obj.objgen[0]} {obj.objgen[1]} R", 0, False)
-        for obj in pdf.objects
-        if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream, pikepdf.Array))
-    ]
-    seen = set()
-    paths = []
+    seen: set[tuple[int, int]] = set()
+    paths: list[str] = []
     visited = 0
+    element_scans = 0
     forbidden = {
         "/OpenAction",
         "/AA",
@@ -471,9 +496,47 @@ def _active_keys(
         "/Rendition",
     }
     resource_ids = _page_resource_ids(pdf)
-    while pending:
-        value, location, depth, in_resources = pending.pop()
-        if not isinstance(value, (pikepdf.Dictionary, pikepdf.Stream, pikepdf.Array)):
+
+    def _root_candidates() -> Iterator[tuple[Any, str | tuple[str, int | str] | None, int, bool]]:
+        nonlocal element_scans
+        for obj in reversed(pdf.objects):
+            element_scans += 1
+            if element_scans > _CDR_MAX_ELEMENT_SCANS:
+                raise ValueError("cdr_action_traversal_limit")
+            if isinstance(obj, _CDR_CONTAINERS):
+                yield (obj, None, 0, False)
+        element_scans += 1
+        if element_scans > _CDR_MAX_ELEMENT_SCANS:
+            raise ValueError("cdr_action_traversal_limit")
+        if isinstance(pdf.Root, _CDR_CONTAINERS):
+            yield (pdf.Root, "/Root", 0, False)
+
+    def _array_children(
+        arr: pikepdf.Array, parent_loc: str, parent_depth: int, parent_in_res: bool
+    ) -> Iterator[tuple[Any, tuple[str, int], int, bool]]:
+        nonlocal element_scans
+        for index in range(len(arr) - 1, -1, -1):
+            element_scans += 1
+            if element_scans > _CDR_MAX_ELEMENT_SCANS:
+                raise ValueError("cdr_action_traversal_limit")
+            item = arr[index]
+            if not isinstance(item, _CDR_CONTAINERS):
+                continue
+            next_depth = 0 if item.objgen != (0, 0) else parent_depth + 1
+            yield (item, (parent_loc, index), next_depth, parent_in_res)
+
+    def _dict_children(
+        children: list[tuple[Any, str, int, bool]], parent_loc: str
+    ) -> Iterator[tuple[Any, tuple[str, str], int, bool]]:
+        for child, child_key, child_depth, child_in_res in reversed(children):
+            yield (child, (parent_loc, child_key), child_depth, child_in_res)
+
+    frames: list[Iterator[tuple[Any, str | tuple[str, int | str] | None, int, bool]]] = [_root_candidates()]
+    while frames:
+        try:
+            value, loc_spec, depth, in_resources = next(frames[-1])
+        except StopIteration:
+            frames.pop()
             continue
         identity = value.objgen
         if identity != (0, 0) and identity in seen:
@@ -482,18 +545,17 @@ def _active_keys(
             seen.add(identity)
             in_resources = identity in resource_ids
         visited += 1
-        if visited > 100000 or depth > 128:
+        if visited > _CDR_MAX_CONTAINER_VISITS or depth > _CDR_MAX_INLINE_DEPTH:
             raise ValueError("cdr_action_traversal_limit")
+        if loc_spec is None:
+            location = f"{identity[0]} {identity[1]} R"
+        elif isinstance(loc_spec, tuple):
+            parent_loc, suffix = loc_spec
+            location = f"{parent_loc}[{suffix}]" if isinstance(suffix, int) else f"{parent_loc}{suffix}"
+        else:
+            location = loc_spec
         if isinstance(value, pikepdf.Array):
-            pending.extend(
-                (
-                    item,
-                    f"{location}[{index}]",
-                    0 if getattr(item, "objgen", (0, 0)) != (0, 0) else depth + 1,
-                    in_resources,
-                )
-                for index, item in enumerate(value)
-            )
+            frames.append(_array_children(value, location, depth, in_resources))
             continue
         uri = value.get("/URI")
         uri_text = (
@@ -508,7 +570,11 @@ def _active_keys(
         )
         is_page = str(value.get("/Type")) == "/Page"
         action = str(value.get("/S") or "")
-        for key in list(value.keys()):
+        container_children: list[tuple[Any, str, int, bool]] = []
+        for key in iter(value):
+            element_scans += 1
+            if element_scans > _CDR_MAX_ELEMENT_SCANS:
+                raise ValueError("cdr_action_traversal_limit")
             child = value[key]
             active = (
                 key in forbidden
@@ -530,9 +596,16 @@ def _active_keys(
                 paths.append(f"{location}{key}")
                 if remove:
                     del value[key]
-            else:
-                next_depth = 0 if getattr(child, "objgen", (0, 0)) != (0, 0) else depth + 1
-                pending.append((child, f"{location}{key}", next_depth, in_resources or is_page and key == "/Resources"))
+            elif isinstance(child, _CDR_CONTAINERS):
+                child_objgen = child.objgen
+                if child_objgen != (0, 0) and child_objgen in seen:
+                    continue
+                next_depth = 0 if child_objgen != (0, 0) else depth + 1
+                container_children.append(
+                    (child, str(key), next_depth, in_resources or (is_page and key == "/Resources"))
+                )
+        if container_children:
+            frames.append(_dict_children(container_children, location))
     return paths
 
 

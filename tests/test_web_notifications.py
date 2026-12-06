@@ -1137,3 +1137,193 @@ frame.addEventListener("load", async () => {
     assert widths["mail_populated_mime"]["tileClientWidth"] > 0, widths["mail_populated_mime"]
     assert widths["mail_populated_mime"]["cardOverflow"] <= 1, widths["mail_populated_mime"]
     assert widths["mail_populated_mime"]["tileOverflow"] <= 1, widths["mail_populated_mime"]
+
+
+def test_mobile_popover_toast_intrinsic_height_and_overflow_reachability(tmp_path: Path) -> None:
+    import malpdf.web.http as web_http
+
+    assert Path(web_http.STATIC_DIR).resolve() == STATIC_DIR.resolve()
+    dash_css = (STATIC_DIR / "dashboard.css").read_text(encoding="utf-8")
+    theme_css = (STATIC_DIR / "dashboard-theme.css").read_text(encoding="utf-8")
+    ua_sim_css = "[popover]{position:fixed;inset:0;width:100%;height:100%;block-size:100dvh;margin:auto;}"
+
+    def _run_viewport(
+        width: int,
+        height: int,
+        script_body: str,
+        profile: str,
+        *,
+        css_override: str = "",
+        theme_override: str | None = None,
+    ) -> dict[str, str | None]:
+        active_theme = theme_css if theme_override is None else theme_override
+        inner_html = (
+            '<!doctype html><html lang="vi"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+            f"<style>{ua_sim_css}</style><style>{dash_css}</style><style>{active_theme}</style>"
+            f"<style>{css_override}</style>"
+            '</head><body><button id="trigger-btn" type="button">Trigger</button>'
+            '<div id="sr-announcer" aria-live="polite"></div>'
+            '<div id="toast-container" popover="manual" role="region" aria-label="Thông báo hệ thống"></div>'
+            "<script>\n" + _inline_core_module() + "\n" + script_body + "\n</script></body></html>"
+        )
+        encoded_inner = json.dumps(inner_html).replace("</", "<\\/")
+        host_page = (
+            '<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">'
+            f'<iframe id="vp" style="width:{width}px;height:{height}px;border:0;display:block"></iframe>'
+            f"<script>document.getElementById('vp').srcdoc = {encoded_inner};</script>"
+            "</body></html>"
+        )
+        return _browser_attributes(
+            tmp_path,
+            host_page,
+            extra_args=["--window-size=640,900", "--force-prefers-reduced-motion"],
+            virtual_time_budget=2500,
+            profile_name=profile,
+        )
+
+    probe_375_script = """
+showToast("Không thể làm sạch tệp: cdr_resource_traversal_limit_0123456789abcdef_longtoken", "error", 300000);
+const container = document.getElementById("toast-container");
+const toast = container.firstElementChild;
+const msg = toast.querySelector(".toast-message");
+const cRect = container.getBoundingClientRect();
+const tRect = toast.getBoundingClientRect();
+window.parent.document.documentElement.setAttribute("data-metrics", JSON.stringify({
+  vh: window.innerHeight,
+  vw: window.innerWidth,
+  cHeight: cRect.height,
+  tHeight: tRect.height,
+  tBottom: tRect.bottom,
+  tOverflow: toast.scrollWidth - toast.clientWidth,
+  mOverflow: msg.scrollWidth - msg.clientWidth,
+}));
+"""
+    attrs_375 = _run_viewport(375, 667, probe_375_script, "toast-mobile-375")
+    m375 = json.loads(attrs_375["data-metrics"])
+    assert m375["vw"] == 375 and m375["vh"] == 667, m375
+    assert 30 < m375["tHeight"] < 140, m375
+    assert 30 < m375["cHeight"] < 160, m375
+    assert m375["tBottom"] >= m375["vh"] - 36, m375
+    assert m375["tOverflow"] <= 1, m375
+    assert m375["mOverflow"] <= 1, m375
+
+    unpatched_theme = re.sub(r"\b(?:height|block-size)\s*:\s*auto\s*;", "", theme_css)
+    attrs_unpatched = _run_viewport(
+        375,
+        667,
+        probe_375_script,
+        "toast-mobile-375-control",
+        theme_override=unpatched_theme,
+    )
+    m_ctrl = json.loads(attrs_unpatched["data-metrics"])
+    assert m_ctrl["cHeight"] > 500, m_ctrl
+
+    attrs_320 = _run_viewport(
+        320,
+        256,
+        """
+for (let i = 1; i <= 6; i++) {
+  showToast(`Thông báo kiểm thử tràn ngăn xếp số ${i}: nội dung dài để kiểm tra cuộn an toàn trên màn hình nhỏ.`, "warning", 300000);
+}
+const container = document.getElementById("toast-container");
+const closes = Array.from(container.querySelectorAll(".toast-close"));
+const stackScrollHeight = container.scrollHeight;
+const stackClientHeight = container.clientHeight;
+container.scrollTop = 0;
+const cRect = container.getBoundingClientRect();
+const firstRect = closes[0].getBoundingClientRect();
+container.scrollTop = container.scrollHeight;
+const lastRect = closes[closes.length - 1].getBoundingClientRect();
+let focusableAll = true;
+for (const btn of closes) {
+  btn.focus();
+  if (document.activeElement !== btn) focusableAll = false;
+}
+for (const btn of closes) btn.click();
+
+container.setAttribute("popover", "manual");
+container.showPopover = () => { throw new DOMException("unsupported"); };
+showToast("Dự phòng khi showPopover lỗi", "error", 300000);
+const fallbackHasAttr = container.hasAttribute("popover");
+const fallbackHeight = container.firstElementChild.getBoundingClientRect().height;
+container.querySelector(".toast-close").click();
+
+const trigger = document.getElementById("trigger-btn");
+container.setAttribute("popover", "manual");
+delete container.showPopover;
+container.hidePopover = () => { throw new DOMException("hide failed"); };
+trigger.focus();
+showToast("Kiểm tra khôi phục tiêu điểm", "info", 300000);
+const closeBtn = container.querySelector(".toast-close");
+closeBtn.focus();
+closeBtn.click();
+const focusRestored = document.activeElement === trigger;
+
+window.parent.document.documentElement.setAttribute("data-stack", JSON.stringify({
+  vw: window.innerWidth,
+  vh: window.innerHeight,
+  stackScrollHeight,
+  stackClientHeight,
+  firstTop: firstRect.top,
+  cTop: cRect.top,
+  lastBottom: lastRect.bottom,
+  cBottom: cRect.bottom,
+  focusableAll,
+  fallbackHasAttr,
+  fallbackHeight,
+  focusRestored,
+}));
+""",
+        "toast-mobile-320",
+        css_override="#toast-container{--toast-safe-area-bottom:34px;}",
+    )
+    m320 = json.loads(attrs_320["data-stack"])
+    assert m320["vw"] == 320 and m320["vh"] == 256, m320
+    assert m320["stackScrollHeight"] > m320["stackClientHeight"], m320
+    assert m320["cTop"] >= 15, m320
+    assert m320["cBottom"] <= m320["vh"] - 33, m320
+    assert m320["firstTop"] >= m320["cTop"] - 1, m320
+    assert m320["lastBottom"] <= m320["cBottom"] + 1, m320
+    assert m320["focusableAll"] is True, m320
+    assert m320["fallbackHasAttr"] is False, m320
+    assert 30 < m320["fallbackHeight"] < 140, m320
+    assert m320["focusRestored"] is True, m320
+
+
+def test_all_cdr_and_session_error_codes_localized_vi(tmp_path: Path) -> None:
+    cdr_source = (REPO_ROOT / "src/malpdf/cdr/engine.py").read_text(encoding="utf-8")
+    sessions_source = (REPO_ROOT / "src/malpdf/web/sessions.py").read_text(encoding="utf-8")
+    http_source = (REPO_ROOT / "src/malpdf/web/http.py").read_text(encoding="utf-8")
+    web_service_source = (REPO_ROOT / "production/web_service.py").read_text(encoding="utf-8")
+    cdr_codes = set(re.findall(r'raise ValueError\("([^"]+)"\)', cdr_source))
+    session_codes = set(re.findall(r'["\'](browser_session_[a-z0-9_]+)["\']', sessions_source))
+    http_codes = set(re.findall(r'detail\s*=\s*"([^"]+)"', http_source)) - {"asset_not_found"}
+    service_codes = set(re.findall(r'detail\s*=\s*"([^"]+)"', web_service_source))
+    expected_codes = sorted(cdr_codes | session_codes | http_codes | service_codes)
+    assert "cdr_resource_traversal_limit" in expected_codes
+    assert "browser_session_capacity_reached" in expected_codes
+    assert "invalid_scan_upload_gzip" in expected_codes
+    assert "invalid_disarm_mode" in expected_codes
+    page = (
+        '<!doctype html><html><head><meta charset="utf-8"></head><body><script>\n'
+        + _inline_core_module()
+        + "\nconst codes = "
+        + json.dumps(expected_codes)
+        + ";\nconst report = Object.fromEntries(codes.map((c) => [c, {"
+        + "own: Object.prototype.hasOwnProperty.call(_API_ERROR_VI, c), "
+        + "entry: _API_ERROR_VI[c] ?? null, "
+        + "formatted: _formatApiErrorVi(422, c)"
+        + "}]));"
+        + "\ndocument.documentElement.setAttribute('data-mapped', JSON.stringify(report));"
+        + "\n</script></body></html>"
+    )
+    attrs = _browser_attributes(tmp_path, page, profile_name="error-map-vi")
+    report = json.loads(attrs["data-mapped"])
+    for code in expected_codes:
+        item = report[code]
+        assert item["own"] is True, f"Missing own _API_ERROR_VI entry for {code}"
+        entry = item["entry"]
+        assert isinstance(entry, str) and entry.strip(), f"Empty _API_ERROR_VI entry for {code}"
+        assert item["formatted"] == entry, f"Mismatch for {code}: {item['formatted']} != {entry}"
+        assert "_" not in entry, f"Raw snake_case leaked for {code}: {entry}"

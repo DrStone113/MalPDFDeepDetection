@@ -224,17 +224,23 @@ export function showToast(message, type = "info", duration = 3500) {
       class: "glass-card pointer-events-auto p-3.5 rounded-xl flex items-start gap-3 overflow-hidden toast-enter",
     },
     icon(name, "text-[20px] shrink-0 mt-0.5 " + tone),
-    dom("div", { class: "flex-1 text-xs text-on-surface font-semibold leading-relaxed" }, msg),
+    dom("div", { class: "flex-1 min-w-0 toast-message text-xs text-on-surface font-semibold leading-relaxed" }, msg),
     close,
     progress,
   );
   container.append(toast);
-  if (
-    container.hasAttribute("popover") &&
-    typeof container.showPopover === "function" &&
-    !container.matches(":popover-open")
-  )
-    container.showPopover();
+  if (container.hasAttribute("popover")) {
+    let shown = false;
+    if (typeof container.showPopover === "function") {
+      try {
+        if (!container.matches(":popover-open")) container.showPopover();
+        shown = container.matches(":popover-open");
+      } catch {
+        shown = false;
+      }
+    }
+    if (!shown) container.removeAttribute("popover");
+  }
 
   if (typeof document.body?.ariaNotify === "function") document.body.ariaNotify(msg);
   else {
@@ -268,7 +274,11 @@ export function showToast(message, type = "info", duration = 3500) {
       toast.nextElementSibling?.querySelector(".toast-close") ??
       toast.previousElementSibling?.querySelector(".toast-close");
     toast.remove();
-    if (!container.childElementCount && container.hasAttribute("popover")) container.hidePopover?.();
+    if (!container.childElementCount && container.hasAttribute("popover")) {
+      try {
+        container.hidePopover?.();
+      } catch {}
+    }
     if (restore) (next ?? previousFocus)?.focus({ preventScroll: true });
   }
   function syncTimer() {
@@ -364,6 +374,8 @@ export function formatBytesVi(bytes) {
 export const _API_ERROR_VI = {
   empty_upload: "Tệp tải lên bị rỗng.",
   empty_eml_upload: "Tệp email tải lên bị rỗng.",
+  invalid_scan_upload_gzip: "Dữ liệu tệp nén tải lên bị hỏng hoặc không hợp lệ.",
+  unsupported_scan_upload_encoding: "Định dạng mã hóa tải lên không được hỗ trợ.",
   size_limit_exceeded: "Tệp vượt quá giới hạn dung lượng cho phép.",
   not_a_pdf_missing_header: "Tệp không có phần mở đầu PDF (%PDF-).",
   pdf_parse_failed: "Không đọc được cấu trúc PDF (tệp có thể bị hỏng hoặc đặt mật khẩu).",
@@ -378,10 +390,24 @@ export const _API_ERROR_VI = {
   email_held_for_review: "Email có tệp đính kèm chưa thể chấm điểm tự động nên không xuất bản tải về.",
   quarantine_item_not_found: "Không tìm thấy tệp trong danh sách cách ly.",
   no_scan_result_available: "Chưa có kết quả kiểm tra để xuất báo cáo.",
+  cdr_resource_traversal_limit:
+    "Tài liệu có cấu trúc tài nguyên quá lớn hoặc lồng quá sâu, vượt giới hạn duyệt an toàn khi làm sạch.",
   cdr_action_traversal_limit: "Cấu trúc hành động PDF vượt quá giới hạn duyệt an toàn khi làm sạch.",
+  cdr_preserved_navigation_verification_failed:
+    "Không xác minh được đích điều hướng giữ lại sau khi làm sạch nên đã hủy xuất tệp.",
+  cdr_password_protected_requires_quarantine:
+    "Tệp PDF đang đặt mật khẩu bảo vệ nên cần cách ly hoặc nhập đúng mật khẩu trước khi làm sạch.",
   cdr_active_key_verification_failed: "Xác minh sau làm sạch vẫn còn khóa thực thi nên đã hủy xuất tệp.",
   cdr_page_content_or_resources_changed: "Nội dung hiển thị hoặc tài nguyên trang bị thay đổi nên đã hủy xuất tệp.",
+  cdr_visual_similarity_degraded: "Bố cục hiển thị trang sau làm sạch bị sai lệch so với bản gốc nên đã hủy xuất tệp.",
   cdr_extracted_text_changed: "Văn bản trích xuất sau làm sạch không khớp bản gốc nên đã hủy xuất tệp.",
+  cdr_output_requires_quarantine:
+    "Tệp sau xử lý vẫn còn cảnh báo an toàn nên được chuyển sang cách ly thay vì tải xuống.",
+  invalid_disarm_mode: "Chế độ làm sạch tệp không hợp lệ.",
+  ssim_requires_matching_nonempty_images: "Không thể đối chiếu hình ảnh trang trước và sau khi làm sạch.",
+  browser_session_capacity_reached:
+    "Máy chủ đang đạt giới hạn số phiên làm việc đồng thời. Vui lòng thử lại sau ít phút.",
+  browser_session_context_required: "Không khởi tạo được phiên làm việc của trình duyệt. Hãy tải lại trang.",
   ablation_target_not_observed: "Thành phần này không tồn tại ở dạng khóa có thể cắt thử.",
   "Trained model weights unavailable": "Mô hình chấm điểm chưa sẵn sàng trên máy chủ.",
   "ONNX model weights unavailable": "Mô hình ONNX chưa sẵn sàng trên máy chủ.",
