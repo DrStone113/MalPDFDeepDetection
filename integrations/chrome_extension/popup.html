@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="vi" data-theme="system">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MalPDF DeepDetection Guard</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <div class="popup-shell">
+      <header class="popup-header neu-surface">
+        <div class="brand-group">
+          <span class="brand-emblem" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect width="32" height="32" rx="9" fill="#0052a8" />
+              <path
+                d="M16 6l8 3.5v6c0 5.5-3.4 9.8-8 11.5-4.6-1.7-8-6-8-11.5v-6L16 6z"
+                fill="#ffffff"
+              />
+              <path
+                d="M13 16.2l2.1 2.1 4.1-4.3"
+                stroke="#0052a8"
+                stroke-width="2.1"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+          <div class="brand-copy">
+            <h1 class="brand-title">MalPDF DeepDetection</h1>
+            <p class="brand-subtitle" data-i18n="brand_subtitle">Bảo vệ &amp; Làm sạch tệp PDF</p>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button
+            id="health-badge"
+            type="button"
+            class="health-pill"
+            data-state="checking"
+            data-i18n-aria="health_check_aria"
+            aria-label="Kiểm tra trạng thái máy chủ"
+          >
+            <span id="health-dot" class="health-dot" aria-hidden="true"></span>
+            <span id="health-text">...</span>
+          </button>
+
+          <button
+            id="btn-theme-toggle"
+            type="button"
+            class="icon-btn"
+            data-i18n-aria="theme_toggle_aria"
+            aria-label="Chuyển giao diện sáng tối"
+          >
+            <svg
+              class="icon-svg icon-moon"
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+            </svg>
+            <svg
+              class="icon-svg icon-sun"
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+            </svg>
+          </button>
+
+          <button
+            id="btn-lang-toggle"
+            type="button"
+            class="lang-btn"
+            data-i18n-aria="lang_toggle_aria"
+            aria-label="Chuyển ngôn ngữ sang tiếng Anh"
+          >
+            EN
+          </button>
+        </div>
+      </header>
+
+      <main class="popup-main">
+        <section class="neu-card connection-card" aria-labelledby="section-endpoint-title">
+          <div class="card-head">
+            <h2 id="section-endpoint-title" class="section-title" data-i18n="endpoint_section_title">
+              Kết nối API v1
+            </h2>
+            <span id="capabilities-meta" class="meta-chip" data-i18n="capabilities_checking">Đang kiểm tra...</span>
+          </div>
+
+          <div class="endpoint-row">
+            <label class="sr-only" for="select-endpoint-preset" data-i18n="endpoint_preset_label">
+              Chọn máy chủ
+            </label>
+            <select id="select-endpoint-preset" class="neu-input neu-select">
+              <option value="hf" data-i18n="preset_hf">HF Space Live</option>
+              <option value="local" data-i18n="preset_local">Local (127.0.0.1:7860)</option>
+              <option value="custom" data-i18n="preset_custom">URL tùy chỉnh</option>
+            </select>
+
+            <button
+              id="btn-check-health"
+              type="button"
+              class="neu-btn neu-btn-ghost compact-btn"
+              data-i18n-aria="btn_refresh_aria"
+              aria-label="Kiểm tra kết nối"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+                <path d="M21 3v5h-5" />
+              </svg>
+              <span data-i18n="btn_ping">Kiểm tra</span>
+            </button>
+          </div>
+
+          <div class="field-stack">
+            <label class="field-label" for="input-endpoint-url" data-i18n="endpoint_url_label">Địa chỉ máy chủ</label>
+            <input
+              id="input-endpoint-url"
+              type="url"
+              class="neu-input"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://drstone113-malpdfdetection.hf.space"
+            />
+          </div>
+
+          <div class="field-stack">
+            <div class="field-label-row">
+              <label class="field-label" for="input-api-key" data-i18n="api_key_label">Khóa API (tùy chọn)</label>
+              <span class="session-pill" data-i18n="api_key_session_only">Chỉ lưu phiên</span>
+            </div>
+            <input
+              id="input-api-key"
+              type="password"
+              class="neu-input"
+              autocomplete="off"
+              spellcheck="false"
+              data-i18n-placeholder="api_key_placeholder"
+              placeholder="X-API-Key (không lưu ổ đĩa)"
+            />
+          </div>
+        </section>
+
+        <section class="neu-card scan-card" aria-labelledby="section-scan-title">
+          <div class="card-head">
+            <h2 id="section-scan-title" class="section-title" data-i18n="scan_section_title">Quét tệp PDF</h2>
+            <span class="meta-chip">≤ 25 MiB · %PDF-</span>
+          </div>
+
+          <label id="dropzone" class="dropzone" for="file-input" tabindex="0">
+            <span class="dropzone-icon" aria-hidden="true">
+              <svg
+                viewBox="0 0 24 24"
+                width="24"
+                height="24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 16V4" />
+                <path d="m7 9 5-5 5 5" />
+                <path d="M20 16.5v2.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5" />
+              </svg>
+            </span>
+            <span class="dropzone-primary" data-i18n="dropzone_title">Kéo thả PDF hoặc bấm chọn tệp</span>
+            <span class="dropzone-secondary" data-i18n="dropzone_sub">
+              Phân tích tĩnh không mở tệp · POST /api/v1/scan
+            </span>
+          </label>
+          <input id="file-input" class="sr-only" type="file" accept=".pdf,application/pdf" />
+
+          <button id="btn-scan-active-tab" type="button" class="neu-btn neu-btn-secondary full-btn">
+            <svg
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <span data-i18n="btn_scan_active_tab">Quét PDF từ tab hiện tại</span>
+          </button>
+        </section>
+
+        <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+        <section id="verdict-card" class="neu-card verdict-card" aria-labelledby="verdict-filename" hidden>
+          <div class="verdict-top">
+            <div class="verdict-file-block">
+              <h2 id="verdict-filename" class="verdict-filename">document.pdf</h2>
+              <p id="verdict-meta" class="verdict-meta"></p>
+            </div>
+            <span id="verdict-badge" class="verdict-badge" data-verdict="UNAVAILABLE">UNAVAILABLE</span>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-tile">
+              <span class="kpi-label" data-i18n="kpi_prob_label">Xác suất hiệu chuẩn</span>
+              <strong id="metric-probability" class="kpi-value">--</strong>
+              <span id="metric-score-source" class="kpi-sub">--</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label" data-i18n="kpi_conformal_label">Tập Conformal</span>
+              <strong id="metric-conformal" class="kpi-value">--</strong>
+              <span id="metric-conformal-state" class="kpi-sub">--</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label" data-i18n="kpi_confidence_label">Độ tin cậy / OOD</span>
+              <strong id="metric-confidence" class="kpi-value">--</strong>
+              <span id="metric-ood" class="kpi-sub">--</span>
+            </div>
+          </div>
+
+          <div class="taxonomy-section">
+            <div class="taxonomy-head">
+              <span class="taxonomy-title" data-i18n="taxonomy_heading">Phân loại 8 nhánh mối đe dọa</span>
+              <span id="taxonomy-count" class="meta-chip">0/8</span>
+            </div>
+            <div id="taxonomy-pills" class="taxonomy-grid"></div>
+          </div>
+
+          <div class="verdict-actions">
+            <button id="btn-copy-cef" type="button" class="neu-btn neu-btn-secondary">
+              <svg
+                viewBox="0 0 24 24"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <span id="btn-copy-cef-label" data-i18n="btn_copy_cef">Sao chép CEF</span>
+            </button>
+
+            <button id="btn-disarm-pdf" type="button" class="neu-btn neu-btn-primary">
+              <svg
+                viewBox="0 0 24 24"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span id="btn-disarm-label" data-i18n="btn_disarm_pdf">Làm sạch &amp; Tải PDF (CDR)</span>
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <footer class="popup-footer">
+        <a
+          id="link-open-dashboard"
+          class="dashboard-link"
+          href="https://drstone113-malpdfdetection.hf.space/ui"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span data-i18n="open_dashboard">Mở Bảng điều khiển Pháp y Đầy đủ</span>
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <path d="M15 3h6v6" />
+            <path d="M10 14 21 3" />
+          </svg>
+        </a>
+      </footer>
+    </div>
+  </body>
+</html>
