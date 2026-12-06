@@ -360,7 +360,8 @@ header {
 }
 
 .glass-recessed,
-.neu-well {
+.neu-well,
+.neu-track {
   background: var(--surface-recessed);
   border: 1px solid var(--neu-rim-inset);
   box-shadow: var(--neu-inset-sm);
@@ -409,34 +410,23 @@ header {
   }
 }
 
-.neu-kpi-strip {
+.neu-kpi-strip,
+.neu-kpi-strip--inset {
   display: grid;
   gap: 0.75rem;
   padding: 0.75rem;
   border-radius: 1.125rem;
-  background: var(--surface-card);
-  border: 1px solid var(--neu-rim);
-  box-shadow: var(--neu-raised);
+  background: var(--surface-recessed);
+  border: 1px solid var(--neu-rim-inset);
+  box-shadow: var(--neu-inset-sm);
 }
 
 .neu-kpi-cell {
-  background: var(--surface-recessed);
-  border: 1px solid var(--neu-rim-inset);
-  border-radius: 0.875rem;
-  box-shadow: var(--neu-inset-sm);
-  min-inline-size: 0;
-}
-
-.neu-kpi-strip--inset {
-  background: var(--surface-recessed);
-  border: 1px solid var(--neu-rim-inset);
-  box-shadow: var(--neu-inset-sm);
-}
-
-.neu-kpi-strip--inset .neu-kpi-cell {
   background: var(--surface-elevated);
   border: 1px solid var(--neu-rim);
+  border-radius: 0.875rem;
   box-shadow: var(--neu-raised-sm);
+  min-inline-size: 0;
 }
 
 .neu-overview-card {
@@ -448,15 +438,16 @@ header {
 }
 
 .neu-icon-well {
-  background: var(--surface-recessed);
-  border: 1px solid var(--neu-rim-inset);
-  box-shadow: var(--neu-inset-sm);
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--neu-rim);
+  box-shadow: var(--neu-raised-sm);
 }
 
-.pdf-paper-stage {
+.pdf-paper-stage,
+#diff-split-box {
   background-color: var(--surface-paper);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--neu-inset-sm);
+  box-shadow: var(--neu-raised-sm);
 }
 
 .pdf-paper-stage img:not(.hidden),
@@ -1079,6 +1070,16 @@ header {
   color: var(--text-muted);
 }
 
+#ai-chat-messages > div:not(.justify-end) > div:last-child {
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--neu-rim);
+  box-shadow: var(--neu-raised-sm);
+}
+
+#ai-chat-messages > div.justify-end > div {
+  box-shadow: var(--neu-primary-shadow);
+}
+
 @property --icon-start {
   syntax: "*";
   inherits: false;
@@ -1649,16 +1650,11 @@ morph-icon > svg {
   color: var(--accent-success);
 }
 
-#ai-chat-input,
-#webllm-model-select,
-#cdr-mode-select {
+#ai-chat-input {
   background-color: var(--surface-recessed);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--neu-inset-sm);
   color: var(--text-main);
-}
-
-#ai-chat-input {
   field-sizing: content;
   width: 100%;
   height: auto;
@@ -1792,17 +1788,43 @@ div:has(> #webllm-progress-bar) {
   background-color: var(--surface-subtle);
 }
 
+.neu-raised-tile,
+.neu-icon-well,
+.neu-raised-control {
+  background-color: var(--surface-elevated);
+  box-shadow: var(--neu-raised-sm);
+}
+
+.neu-well:not([class*="neu-tone-"]),
+.neu-track {
+  background-color: var(--surface-recessed);
+}
+
+.neu-well,
+.neu-track {
+  box-shadow: var(--neu-inset-sm);
+}
+
+.neu-flat-row {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  box-shadow: none !important;
+}
+
 .bg-blue-50,
 .bg-blue-50\/40,
 .bg-blue-50\/70,
 .bg-sky-50,
-.bg-sky-50\/90 {
+.bg-sky-50\/90,
+.bg-secondary\/15 {
   background-color: var(--surface-blue);
 }
 
 .bg-emerald-50,
 .bg-emerald-50\/50,
-.bg-emerald-50\/60 {
+.bg-emerald-50\/60,
+.bg-tertiary\/10,
+.bg-tertiary\/15 {
   background-color: var(--surface-green);
 }
 
@@ -1816,7 +1838,9 @@ div:has(> #webllm-progress-bar) {
 .bg-red-50,
 .bg-red-50\/40,
 .bg-red-50\/70,
-.bg-red-50\/90 {
+.bg-red-50\/90,
+.bg-error\/10,
+.bg-error\/15 {
   background-color: var(--surface-red);
 }
 
@@ -1826,6 +1850,46 @@ div:has(> #webllm-progress-bar) {
 .border-slate-300,
 .border-slate-300\/70 {
   border-color: var(--border-subtle);
+}
+
+.neu-raised-tile,
+.neu-icon-well,
+.neu-raised-control {
+  border-color: var(--neu-rim);
+}
+
+.neu-well:not([class*="neu-tone-"]),
+.neu-track {
+  border-color: var(--neu-rim-inset);
+}
+
+:where(.neu-raised-control) {
+  color: var(--text-main);
+}
+
+.neu-raised-control {
+  transition:
+    box-shadow 0.18s ease,
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    transform 0.18s ease;
+}
+
+.neu-raised-control:hover:not(:disabled, [aria-disabled="true"]) {
+  box-shadow: var(--neu-raised-hover);
+}
+
+.neu-raised-control:active:not(:disabled) {
+  box-shadow: var(--neu-inset-sm) !important;
+  transition-duration: 0ms;
+}
+
+@supports selector(:open) {
+  select.neu-raised-control:open,
+  select.neu-raised-control:open:hover {
+    box-shadow: var(--neu-inset-sm) !important;
+    transition-duration: 0ms;
+  }
 }
 
 .divide-slate-200 > :not(:last-child) {
@@ -1855,17 +1919,10 @@ div:has(> #webllm-progress-bar) {
   background-color: var(--surface-subtle);
 }
 
-.glass-card :is(div, section):is(.bg-slate-50, .bg-slate-50\/70, .bg-slate-50\/75):not(.neu-kpi-cell) {
-  background-color: var(--surface-recessed);
-  border-color: var(--neu-rim-inset);
-  box-shadow: var(--neu-inset-sm);
-}
-
 .glass-card :is(button, a):is(.bg-white, .bg-slate-50, .bg-slate-100, .bg-slate-100\/90) {
   background-color: var(--surface-elevated);
   border: 1px solid var(--neu-rim);
   box-shadow: var(--neu-raised-sm);
-  color: var(--text-main);
 }
 
 .glass-card
@@ -1895,34 +1952,46 @@ div:has(> #webllm-progress-bar) {
   box-shadow: var(--neu-primary-press);
 }
 
-button:disabled,
-button.is-unready[aria-disabled="true"] {
+button:disabled:not([aria-busy="true"]) {
   opacity: 1 !important;
-  background: var(--surface-recessed) !important;
+  background: var(--surface-subtle) !important;
   color: var(--text-outline) !important;
   border: 1px dashed var(--border-strong) !important;
-  box-shadow: var(--neu-inset-sm) !important;
+  box-shadow: none !important;
   transform: none !important;
-}
-
-button:disabled {
+  transition-duration: 0ms;
   cursor: not-allowed;
 }
 
 button:disabled[aria-busy="true"] {
+  opacity: 1 !important;
   background: var(--surface-blue) !important;
   color: var(--accent-primary) !important;
   border: 1px solid var(--accent-primary) !important;
+  box-shadow: none !important;
+  transform: none !important;
+  transition-duration: 0ms;
   cursor: progress;
 }
 
-button.is-unready[aria-disabled="true"] {
+button.is-unready[aria-disabled="true"]:not(:disabled) {
+  opacity: 1 !important;
+  background: var(--surface-elevated) !important;
+  color: var(--text-outline) !important;
+  border: 1px dashed var(--border-strong) !important;
+  box-shadow: var(--neu-raised-sm) !important;
   cursor: pointer;
 }
 
-button.is-unready[aria-disabled="true"]:hover {
+button.is-unready[aria-disabled="true"]:not(:disabled):hover {
   border-color: var(--accent-primary) !important;
   color: var(--text-muted) !important;
+  box-shadow: var(--neu-raised-hover) !important;
+}
+
+button.is-unready[aria-disabled="true"]:active:not(:disabled) {
+  box-shadow: var(--neu-inset-sm) !important;
+  transition-duration: 0ms;
 }
 
 .table-scroll-region {
@@ -2208,6 +2277,18 @@ th .sort-indicator[data-morph-ready],
   .hover\:bg-slate-200\/80:hover {
     background-color: var(--surface-subtle);
   }
+  .neu-raised-tile,
+  .neu-icon-well,
+  .neu-raised-control {
+    background-color: var(--surface-elevated);
+  }
+  .neu-well:not([class*="neu-tone-"]),
+  .neu-track {
+    background-color: var(--surface-recessed);
+  }
+  .neu-flat-row {
+    background-color: var(--surface-subtle);
+  }
   .border-slate-200,
   .border-slate-200\/80,
   .border-slate-300,
@@ -2222,6 +2303,15 @@ th .sort-indicator[data-morph-ready],
   .hover\:border-red-200:hover,
   .hover\:border-slate-300:hover {
     border-color: var(--border-subtle);
+  }
+  .neu-raised-tile,
+  .neu-icon-well,
+  .neu-raised-control {
+    border-color: var(--neu-rim);
+  }
+  .neu-well:not([class*="neu-tone-"]),
+  .neu-track {
+    border-color: var(--neu-rim-inset);
   }
   .divide-slate-200 > :not(:last-child),
   .divide-red-100 > :not(:last-child) {
@@ -2387,10 +2477,16 @@ th .sort-indicator[data-morph-ready],
   .glass-elevated,
   .glass-recessed,
   .neu-well,
+  .neu-track,
   .neu-kpi-strip,
   .neu-kpi-cell,
   .neu-overview-card,
+  .neu-icon-well,
+  .neu-raised-tile,
+  .neu-raised-control,
+  .neu-flat-row,
   .pdf-paper-stage,
+  #diff-split-box,
   #dropzone,
   #graph-controls-popover[popover] {
     border: 1px solid CanvasText;

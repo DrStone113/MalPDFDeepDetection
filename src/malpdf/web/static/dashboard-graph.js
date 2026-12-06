@@ -369,7 +369,7 @@ function _renderGraphFlowSummaryBar(mappedNodes) {
   const pageNodes = mappedNodes.filter((n) => n.rawMeta && n.rawMeta.kind === "page");
   const streamNodes = mappedNodes.filter((n) => n.rawMeta && n.rawMeta.kind === "stream");
 
-  barEl.className = "mb-3 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2";
+  barEl.className = "mb-3 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 neu-well";
   badgeEl.textContent = `${pageNodes.length} nút trang · ${streamNodes.length} nút nội dung · ${threatNodes.length} đối tượng có dấu hiệu tĩnh`;
   badgeEl.className = "text-[11px] font-bold text-on-surface-variant";
   stepsEl.replaceChildren();
@@ -382,7 +382,8 @@ function _renderGraphFlowSummaryBar(mappedNodes) {
     for (const node of threatNodes) {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-error text-xs font-semibold";
+      button.className =
+        "px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-error text-xs font-semibold neu-raised-control";
       button.textContent = node.desc.title;
       button.addEventListener("click", () => inspectAndAblateNode(node.id));
       stepsEl.appendChild(button);
@@ -458,7 +459,7 @@ function _syncGraphControlsUI() {
   if (btnTree) btnTree.className = isHierarchical ? segActive : segInactive;
 
   const rowBase =
-    "w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl border transition text-left active:scale-[0.99]";
+    "w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl border transition text-left active:scale-[0.99] neu-raised-control";
   const rowIdle = `${rowBase} border-slate-200/80 bg-slate-50/70 hover:bg-slate-100/70`;
   const rowBlue = `${rowBase} border-blue-200/80 bg-blue-50/70`;
   const rowDanger = `${rowBase} border-red-200 bg-red-50/90`;
@@ -1027,10 +1028,10 @@ export function selectNodeForInspection(nodeObj, preserveAblationBox = false) {
   if (plainEl) plainEl.textContent = desc.plainExplain;
   if (plainBox) {
     plainBox.className = desc.isThreat
-      ? "p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-950 leading-relaxed space-y-1"
+      ? "p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-950 leading-relaxed space-y-1 neu-raised-tile"
       : desc.isAblated
-        ? "p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 leading-relaxed space-y-1"
-        : "p-3 rounded-lg bg-blue-50/70 border border-blue-200 text-xs text-on-surface leading-relaxed space-y-1";
+        ? "p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 leading-relaxed space-y-1 neu-raised-tile"
+        : "p-3 rounded-lg bg-blue-50/70 border border-blue-200 text-xs text-on-surface leading-relaxed space-y-1 neu-raised-tile";
   }
 
   const statusTag = document.getElementById("hud-node-status-tag");

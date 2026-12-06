@@ -448,6 +448,8 @@ setTimeout(() => {
 
 def _serve_dashboard_harness(probe_script: str, *, host_page: str | None = None):
     recorded_posts: list[str] = []
+    scans_store: list[dict[str, object]] = []
+    long_mime_subject = "=?utf-8?b?" + ("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5" * 3)[:108] + "?="
     scan_payload = {
         "scan_id": "scan-softui-01",
         "file_name": "sample_probe.pdf",
@@ -464,6 +466,36 @@ def _serve_dashboard_harness(probe_script: str, *, host_page: str | None = None)
         "is_ood": False,
         "ood_score": 0.12,
         "latency_ms": 18.4,
+        "threat_taxonomy": {
+            "threat_label": "JS_OpenAction",
+            "threat_title_vi": "JavaScript tự chạy khi mở",
+            "summary_vi": "Phát hiện khóa /OpenAction kích hoạt mã kịch bản.",
+            "total_analyzers": 2,
+            "categories_vi": [{"code": "exec", "label_vi": "Thực thi mã"}],
+            "families_vi": [{"code": "js", "label_vi": "JavaScript"}],
+            "behavior_tags_vi": [{"code": "open_action", "label_vi": "/OpenAction", "is_risk": True}],
+            "mitre_attack": [
+                {"id": "T1059", "name": "Command & Scripting", "tactic": "Execution", "evidence": "/OpenAction"}
+            ],
+            "ml_label_predictions": [
+                {
+                    "analyzer": "js_trigger",
+                    "label_vi": "Kích hoạt JavaScript",
+                    "evidence_status": "observed",
+                    "probability_pct": 91.0,
+                    "model_flagged": True,
+                    "evidence": "/Catalog/OpenAction -> /JS",
+                },
+                {
+                    "analyzer": "embedded_file",
+                    "label_vi": "Tệp nhúng",
+                    "evidence_status": "not_observed",
+                    "probability_pct": 3.5,
+                    "model_flagged": False,
+                    "evidence": "Không ghi nhận tệp nhúng.",
+                },
+            ],
+        },
         "graph_nodes": [
             {"id": "catalog:root", "label": "/Catalog", "kind": "catalog", "is_threat": False},
             {"id": "action:open_action", "label": "/OpenAction", "kind": "action", "is_threat": True},
@@ -472,7 +504,24 @@ def _serve_dashboard_harness(probe_script: str, *, host_page: str | None = None)
         "forensic_dossier": {
             "trigger_objects": [{"object_id": "action:open_action", "is_threat_trigger": True}],
             "threat_scripts": [],
-            "mitre_cascade": [],
+            "mitre_cascade": [
+                {
+                    "title": "Điểm kiểm tra 1: /Catalog/OpenAction",
+                    "description": "Khóa tự động kích hoạt khi mở tài liệu.",
+                    "severity": "critical",
+                    "risk_score": "Cao",
+                    "node_id": "action:open_action",
+                    "tags": ["/OpenAction", "action:open_action"],
+                },
+                {
+                    "title": "Điểm kiểm tra 2: action:open_action/JS",
+                    "description": "Kịch bản gắn với sự kiện mở tài liệu.",
+                    "severity": "primary",
+                    "risk_score": "Cần lưu ý",
+                    "node_id": "action:open_action",
+                    "tags": ["/JS"],
+                },
+            ],
             "cross_attention_matrix": [],
         },
     }
@@ -498,7 +547,7 @@ def _serve_dashboard_harness(probe_script: str, *, host_page: str | None = None)
     }
     mail_payload = {
         "eml_job_id": "eml-01",
-        "subject": "Probe Email",
+        "subject": long_mime_subject,
         "source": "generated_from_pdf",
         "action": "SANITIZED_ATTACHMENT",
         "total_attachments": 1,
@@ -582,7 +631,7 @@ def _serve_dashboard_harness(probe_script: str, *, host_page: str | None = None)
                 )
                 return
             if path == "/api/scans":
-                self._send_json([])
+                self._send_json(scans_store)
                 return
             if path == "/api/gateway/history":
                 self._send_json(
@@ -621,6 +670,8 @@ def _serve_dashboard_harness(probe_script: str, *, host_page: str | None = None)
                 self.rfile.read(length)
             recorded_posts.append(path)
             if path == "/api/scan":
+                if not scans_store:
+                    scans_store.append(scan_payload)
                 self._send_json(scan_payload)
                 return
             if path.startswith("/api/disarm/"):
@@ -652,6 +703,32 @@ const waitFor = async (predicate, maxTicks = 300) => {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   return Boolean(predicate());
+};
+const classifyShadow = (boxShadow) => {
+  const s = String(boxShadow || "").trim();
+  if (!s || s === "none") return "flush";
+  return /\binset\b/i.test(s) ? "recessed" : "raised";
+};
+const shadowOf = (el) => (el ? classifyShadow(getComputedStyle(el).boxShadow) : "missing");
+const parseRgb = (cssColor) => {
+  const m = String(cssColor || "").match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+const relLum = ([r, g, b]) => {
+  const f = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+};
+const contrastOf = (el) => {
+  const cs = getComputedStyle(el);
+  const fg = parseRgb(cs.color);
+  const bg = parseRgb(cs.backgroundColor);
+  if (!fg || !bg) return 0;
+  const l1 = Math.max(relLum(fg), relLum(bg));
+  const l2 = Math.min(relLum(fg), relLum(bg));
+  return (l1 + 0.05) / (l2 + 0.05);
 };
 
 (async () => {
@@ -698,8 +775,44 @@ const waitFor = async (predicate, maxTicks = 300) => {
     };
 
     const disarmBtn = document.getElementById("btn-execute-disarm");
+    const downloadBtn = document.getElementById("btn-download-sanitized");
     const mailBtn = document.getElementById("btn-inspect-active-job-mail");
     const ablateBtn = document.getElementById("btn-ablate-node");
+
+    const idleElevation = {
+      telemetryPill: shadowOf(document.getElementById("telemetry-pill")),
+      dropzone: shadowOf(document.getElementById("dropzone")),
+      dropzoneUploadBadge: shadowOf(document.getElementById("dropzone-upload-badge")),
+      recentScansTray: shadowOf(document.getElementById("recent-scans-tray")),
+      overviewIcons: [...document.querySelectorAll("#scan-pipeline-overview .neu-icon-well")].map(shadowOf),
+      disarmIdle: shadowOf(disarmBtn),
+      downloadDisabled: shadowOf(downloadBtn),
+      cdrModeSelect: shadowOf(document.getElementById("cdr-mode-select")),
+      webllmModelSelect: shadowOf(document.getElementById("webllm-model-select")),
+      aiChatInput: shadowOf(document.getElementById("ai-chat-input")),
+      aiPresetPills: [...document.querySelectorAll("[data-ai-preset]")].map(shadowOf),
+      cdrFlatRows: [...document.querySelectorAll("#card-cdr-before .neu-flat-row, #card-cdr-after .neu-flat-row")].map(shadowOf),
+      shaWells: [...document.querySelectorAll('[data-sha-well="1"]')].map(shadowOf),
+      cdrRecessedTrays: [...document.querySelectorAll("#view-cdr .glass-recessed")].map(shadowOf),
+      cdrPaperStages: [...document.querySelectorAll("#view-cdr .pdf-paper-stage")].map(shadowOf),
+      diffSplitBox: shadowOf(document.getElementById("diff-split-box")),
+    };
+    const measureDisabledThemes = () => {
+      const unready = contrastOf(disarmBtn);
+      const disabled = contrastOf(downloadBtn);
+      downloadBtn.setAttribute("aria-busy", "true");
+      const busy = contrastOf(downloadBtn);
+      const busyShadow = shadowOf(downloadBtn);
+      downloadBtn.removeAttribute("aria-busy");
+      disarmBtn.disabled = true;
+      const unreadyWhenDisabledShadow = shadowOf(disarmBtn);
+      disarmBtn.disabled = false;
+      return { unready, disabled, busy, busyShadow, unreadyWhenDisabledShadow };
+    };
+    const lightContrast = measureDisabledThemes();
+    document.getElementById("btn-theme-toggle").click();
+    const darkContrast = measureDisabledThemes();
+    document.getElementById("btn-theme-toggle").click();
 
     const idleStates = {
       disarmAria: disarmBtn.getAttribute("aria-disabled"),
@@ -713,11 +826,13 @@ const waitFor = async (predicate, maxTicks = 300) => {
     disarmBtn.click();
     disarmBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await window.__malpdfDebug.switchTab("mail", { transition: false });
+    idleElevation.mailIdle = shadowOf(mailBtn);
     mailBtn.click();
     mailBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     const mailLabelAfterIdle = document.getElementById("mail-active-job-text").textContent.trim();
 
     await window.__malpdfDebug.switchTab("graph", { transition: false });
+    idleElevation.ablateIdle = shadowOf(ablateBtn);
     ablateBtn.click();
     ablateBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     const idleToastCount = document.getElementById("toast-container").children.length;
@@ -729,13 +844,29 @@ const waitFor = async (predicate, maxTicks = 300) => {
     const fileInput = document.getElementById("file-input");
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    await waitFor(() => !document.getElementById("results-panel").classList.contains("hidden"));
+    await waitFor(
+      () =>
+        !document.getElementById("results-panel").classList.contains("hidden") &&
+        document.querySelectorAll("[data-job-row]").length > 0 &&
+        document.querySelectorAll("[data-mitre-stage-card]").length > 0 &&
+        document.querySelectorAll("#tax-analyzers-grid > div").length > 0,
+    );
 
     const afterScan = {
       overviewHidden: document.getElementById("scan-pipeline-overview").classList.contains("hidden"),
       resultsVisible: !document.getElementById("results-panel").classList.contains("hidden"),
       disarmAria: disarmBtn.getAttribute("aria-disabled"),
       mailAria: mailBtn.getAttribute("aria-disabled"),
+    };
+
+    const populatedElevation = {
+      kpiStrips: [...document.querySelectorAll(".neu-kpi-strip")].map(shadowOf),
+      kpiCells: [...document.querySelectorAll(".neu-kpi-strip .neu-kpi-cell")].map(shadowOf),
+      probBarTrack: shadowOf(document.querySelector("#view-scan div:has(> #bar-prob)")),
+      jobRows: [...document.querySelectorAll("[data-job-row]")].map(shadowOf),
+      mitreStageCards: [...document.querySelectorAll("[data-mitre-stage-card]")].map(shadowOf),
+      analyzerCards: [...document.querySelectorAll("#tax-analyzers-grid > div")].map(shadowOf),
+      taxScoreRing: shadowOf(document.getElementById("tax-score-ring")),
     };
 
     root.dataset.probeStep = "cdr-ready";
@@ -747,6 +878,19 @@ const waitFor = async (predicate, maxTicks = 300) => {
     await window.__malpdfDebug.switchTab("mail", { transition: false });
     mailBtn.click();
     await waitFor(() => !document.getElementById("mail-tab-result-card").classList.contains("hidden"));
+    const mailResultCard = document.getElementById("mail-tab-result-card");
+    const mailSubjectEl = document.getElementById("mail-tab-res-subject");
+    const mailSubjectTile = mailSubjectEl.closest(".neu-raised-tile");
+    populatedElevation.mailResultCard = shadowOf(mailResultCard);
+    populatedElevation.mailResultCells = [...mailResultCard.querySelectorAll(":scope > .grid > div")].map(shadowOf);
+    const mailDesktopWrap = {
+      cardHidden: mailResultCard.classList.contains("hidden"),
+      subjectText: mailSubjectEl.textContent.trim(),
+      cardClientWidth: mailResultCard.clientWidth,
+      cardOverflow: mailResultCard.scrollWidth - mailResultCard.clientWidth,
+      tileClientWidth: mailSubjectTile.clientWidth,
+      tileOverflow: mailSubjectTile.scrollWidth - mailSubjectTile.clientWidth,
+    };
 
     root.dataset.probeStep = "graph-ready";
     await window.__malpdfDebug.switchTab("graph", { transition: false });
@@ -769,6 +913,11 @@ const waitFor = async (predicate, maxTicks = 300) => {
       primaryAfterBorder,
       cdrLayout,
       idleStates,
+      idleElevation,
+      lightContrast,
+      darkContrast,
+      populatedElevation,
+      mailDesktopWrap,
       mailLabelAfterIdle,
       idleToastCount,
       afterScan,
@@ -834,6 +983,54 @@ const waitFor = async (predicate, maxTicks = 300) => {
         "mailAria": None,
     }
     assert result["ablateAriaReady"] is None
+    idle_el = result["idleElevation"]
+    assert idle_el["telemetryPill"] == "raised"
+    assert idle_el["dropzone"] == "recessed"
+    assert idle_el["dropzoneUploadBadge"] == "raised"
+    assert idle_el["recentScansTray"] == "recessed"
+    assert idle_el["overviewIcons"] == ["raised", "raised", "raised"]
+    assert idle_el["disarmIdle"] == "raised"
+    assert idle_el["mailIdle"] == "raised"
+    assert idle_el["ablateIdle"] == "raised"
+    assert idle_el["downloadDisabled"] == "flush"
+    assert idle_el["cdrModeSelect"] == "raised"
+    assert idle_el["webllmModelSelect"] == "raised"
+    assert idle_el["aiChatInput"] == "recessed"
+    assert idle_el["aiPresetPills"] == ["raised", "raised", "raised", "raised"]
+    assert idle_el["cdrFlatRows"] == ["flush"] * 10
+    assert idle_el["shaWells"] == ["recessed", "recessed"]
+    assert idle_el["cdrRecessedTrays"] == ["recessed", "recessed"]
+    assert idle_el["cdrPaperStages"] == ["raised", "raised", "raised"]
+    assert idle_el["diffSplitBox"] == "raised"
+
+    assert result["lightContrast"]["unready"] >= 4.5, result["lightContrast"]
+    assert result["lightContrast"]["disabled"] >= 4.5, result["lightContrast"]
+    assert result["lightContrast"]["busy"] >= 4.5, result["lightContrast"]
+    assert result["lightContrast"]["busyShadow"] == "flush", result["lightContrast"]
+    assert result["lightContrast"]["unreadyWhenDisabledShadow"] == "flush", result["lightContrast"]
+    assert result["darkContrast"]["unready"] >= 4.5, result["darkContrast"]
+    assert result["darkContrast"]["disabled"] >= 4.5, result["darkContrast"]
+    assert result["darkContrast"]["busy"] >= 4.5, result["darkContrast"]
+    assert result["darkContrast"]["busyShadow"] == "flush", result["darkContrast"]
+    assert result["darkContrast"]["unreadyWhenDisabledShadow"] == "flush", result["darkContrast"]
+
+    pop_el = result["populatedElevation"]
+    assert pop_el["kpiStrips"] == ["recessed", "recessed", "recessed"]
+    assert pop_el["kpiCells"] == ["raised"] * 12
+    assert pop_el["probBarTrack"] == "recessed"
+    assert len(pop_el["jobRows"]) >= 1 and set(pop_el["jobRows"]) == {"raised"}
+    assert len(pop_el["mitreStageCards"]) >= 2 and set(pop_el["mitreStageCards"]) == {"raised"}
+    assert len(pop_el["analyzerCards"]) >= 2 and set(pop_el["analyzerCards"]) == {"raised"}
+    assert pop_el["taxScoreRing"] == "raised"
+    assert pop_el["mailResultCard"] == "recessed"
+    assert pop_el["mailResultCells"] == ["raised", "raised", "raised", "raised"]
+    expected_long_mime = "=?utf-8?b?" + ("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5" * 3)[:108] + "?="
+    assert result["mailDesktopWrap"]["cardHidden"] is False, result["mailDesktopWrap"]
+    assert result["mailDesktopWrap"]["subjectText"] == expected_long_mime, result["mailDesktopWrap"]
+    assert result["mailDesktopWrap"]["cardClientWidth"] > 0, result["mailDesktopWrap"]
+    assert result["mailDesktopWrap"]["tileClientWidth"] > 0, result["mailDesktopWrap"]
+    assert result["mailDesktopWrap"]["cardOverflow"] <= 1, result["mailDesktopWrap"]
+    assert result["mailDesktopWrap"]["tileOverflow"] <= 1, result["mailDesktopWrap"]
     assert recorded_posts == [
         "/api/scan",
         "/api/disarm/scan-softui-01",
@@ -876,6 +1073,36 @@ frame.addEventListener("load", async () => {
         await sleep(40);
       }
     }
+    await win.__malpdfDebug.switchTab("scan", { transition: false });
+    const dt = new win.DataTransfer();
+    dt.items.add(new win.File(["%PDF-1.4\n%%EOF\n"], "sample_probe.pdf", { type: "application/pdf" }));
+    const fileInput = doc.getElementById("file-input");
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new win.Event("change", { bubbles: true }));
+    for (let i = 0; i < 120 && doc.getElementById("results-panel").classList.contains("hidden"); i++) await sleep(25);
+    if (doc.getElementById("results-panel").classList.contains("hidden")) {
+      throw new Error("Mobile scan probe failed to reveal #results-panel");
+    }
+    await win.__malpdfDebug.switchTab("mail", { transition: false });
+    doc.getElementById("btn-inspect-active-job-mail").click();
+    for (let i = 0; i < 120 && doc.getElementById("mail-tab-result-card").classList.contains("hidden"); i++) await sleep(25);
+    if (doc.getElementById("mail-tab-result-card").classList.contains("hidden")) {
+      throw new Error("Mobile mail probe failed to reveal #mail-tab-result-card");
+    }
+    await sleep(60);
+    const mailCard = doc.getElementById("mail-tab-result-card");
+    const mailSubj = doc.getElementById("mail-tab-res-subject");
+    const mailSubjTile = mailSubj.closest(".neu-raised-tile");
+    widths["mail_populated_mime"] = {
+      scrollWidth: root.scrollWidth,
+      clientWidth: root.clientWidth,
+      cardHidden: mailCard.classList.contains("hidden"),
+      subjectText: mailSubj.textContent.trim(),
+      cardClientWidth: mailCard.clientWidth,
+      cardOverflow: mailCard.scrollWidth - mailCard.clientWidth,
+      tileClientWidth: mailSubjTile.clientWidth,
+      tileOverflow: mailSubjTile.scrollWidth - mailSubjTile.clientWidth,
+    };
     outer.dataset.mobileWidths = JSON.stringify(widths);
   } catch (err) {
     outer.dataset.runtimeError = String(err?.stack || err);
@@ -889,8 +1116,8 @@ frame.addEventListener("load", async () => {
         attributes = _browser_attributes(
             tmp_path,
             url=f"http://127.0.0.1:{port}/host",
-            extra_args=["--window-size=600,900"],
-            virtual_time_budget=4000,
+            extra_args=["--window-size=600,900", "--force-prefers-reduced-motion"],
+            virtual_time_budget=15000,
             profile_name="mobile-profile",
         )
     finally:
@@ -903,3 +1130,10 @@ frame.addEventListener("load", async () => {
         assert metrics["clientWidth"] <= 390, f"{view} unexpected viewport width: {metrics}"
         assert metrics["scrollWidth"] <= metrics["clientWidth"], f"{view} overflowed viewport: {metrics}"
         assert metrics["scrollWidth"] <= 390, f"{view} overflowed 390px: {metrics}"
+    expected_long_mime = "=?utf-8?b?" + ("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5" * 3)[:108] + "?="
+    assert widths["mail_populated_mime"]["cardHidden"] is False, widths["mail_populated_mime"]
+    assert widths["mail_populated_mime"]["subjectText"] == expected_long_mime, widths["mail_populated_mime"]
+    assert widths["mail_populated_mime"]["cardClientWidth"] > 0, widths["mail_populated_mime"]
+    assert widths["mail_populated_mime"]["tileClientWidth"] > 0, widths["mail_populated_mime"]
+    assert widths["mail_populated_mime"]["cardOverflow"] <= 1, widths["mail_populated_mime"]
+    assert widths["mail_populated_mime"]["tileOverflow"] <= 1, widths["mail_populated_mime"]

@@ -799,8 +799,8 @@ function renderThreatTaxonomy(data) {
   if (ratioEl) ratioEl.textContent = `${detCnt}/${totCnt}`;
   if (ring) {
     ring.className = isFlagged
-      ? "w-14 h-14 rounded-lg flex flex-col items-center justify-center font-extrabold text-xs shrink-0 border border-error/40 bg-error/10 text-error"
-      : "w-14 h-14 rounded-lg flex flex-col items-center justify-center font-extrabold text-xs shrink-0 border border-tertiary/40 bg-tertiary/10 text-tertiary";
+      ? "w-14 h-14 rounded-lg flex flex-col items-center justify-center font-extrabold text-xs shrink-0 border border-error/40 bg-error/10 text-error neu-icon-well"
+      : "w-14 h-14 rounded-lg flex flex-col items-center justify-center font-extrabold text-xs shrink-0 border border-tertiary/40 bg-tertiary/10 text-tertiary neu-icon-well";
     const subSpans = ring.querySelectorAll("span");
     if (subSpans.length > 1) subSpans[1].textContent = "DẤU HIỆU";
   }
@@ -939,7 +939,7 @@ function renderThreatTaxonomy(data) {
         return dom(
           "div",
           {
-            class: `p-3 rounded-lg border ${det ? "border-error/30 bg-red-50/40" : "border-slate-200 bg-white"} flex flex-col gap-1.5`,
+            class: `p-3 rounded-lg border ${det ? "border-error/30 bg-red-50/40" : "border-slate-200 bg-white"} flex flex-col gap-1.5 neu-raised-tile`,
           },
           dom(
             "div",
@@ -1416,7 +1416,7 @@ function renderVerticalQueue(jobs) {
     vContainer.replaceChildren(
       dom(
         "div",
-        { class: "p-3 text-center text-outline text-xs rounded-lg bg-white border border-dashed border-slate-200" },
+        { class: "p-3 text-center text-outline text-xs rounded-lg border-dashed neu-flat-row" },
         "Chưa có tệp nào được kiểm tra",
       ),
     );
@@ -1495,9 +1495,10 @@ function renderVerticalQueue(jobs) {
             : "bg-emerald-50 text-tertiary border border-emerald-200";
 
     const item = document.createElement("div");
-    item.className = `p-2.5 rounded-lg border transition cursor-pointer flex items-center justify-between gap-2 active:scale-98 group ${
+    item.dataset.jobRow = j.scan_id;
+    item.className = `p-2.5 rounded-lg border transition cursor-pointer flex items-center justify-between gap-2 active:scale-98 group neu-raised-tile ${
       isActive
-        ? "border-primary-container bg-blue-50/70 ring-1 ring-primary-container shadow-xs"
+        ? "border-primary-container bg-blue-50/70 ring-1 ring-primary-container"
         : "border-slate-200 bg-white hover:border-slate-300"
     }`;
     const open = dom(
@@ -1660,7 +1661,10 @@ function renderMitreCascade(stages, isMal) {
       dom("div", { class: `absolute -left-6 top-1.5 w-4 h-4 rounded-full ${dotColor} ring-4 ring-white shadow-sm` }),
       dom(
         "div",
-        { class: "p-3.5 rounded-lg bg-slate-50 space-y-1 border border-slate-200" },
+        {
+          class: "p-3.5 rounded-lg bg-slate-50 space-y-1 border border-slate-200 neu-raised-tile",
+          dataset: { mitreStageCard: "1" },
+        },
         dom(
           "div",
           { class: "flex items-center justify-between gap-2" },
@@ -1678,7 +1682,7 @@ function renderMitreCascade(stages, isMal) {
               {
                 type: "button",
                 dataset: { graphNode: targetNodeRef },
-                class: "text-[10px] font-bold text-primary-container hover:underline",
+                class: "px-2.5 py-1 rounded-md text-[10px] font-bold text-primary-container neu-raised-control",
               },
               "Xem trên sơ đồ →",
             ),
@@ -1737,7 +1741,7 @@ function renderComponentInfluence(matrix, method) {
             type: "button",
             dataset: { graphNode: row.node_id },
             class:
-              "px-3 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-primary-container hover:text-white",
+              "px-3 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-primary-container hover:text-white neu-raised-control",
           },
           "Xem trên sơ đồ",
         ),
@@ -2189,7 +2193,7 @@ async function loadMailGatewayHistory() {
             {
               href: `/api/gateway/download/eml/${encodeURIComponent(record.eml_job_id)}`,
               class:
-                "px-3 py-1 rounded-full text-[11px] font-bold bg-secondary/15 text-secondary hover:bg-secondary hover:text-white transition inline-flex items-center gap-1",
+                "px-3 py-1 rounded-full text-[11px] font-bold bg-secondary/15 text-secondary hover:bg-secondary hover:text-white transition inline-flex items-center gap-1 neu-raised-control",
             },
             iconNode("download", "text-[13px]"),
             dom("span", {}, "Tải .eml đã xử lý"),
@@ -2630,7 +2634,7 @@ async function fetchQuarantineVault() {
             {
               href: `/api/quarantine/download/${encodeURIComponent(q.stored_name)}`,
               class:
-                "px-3 py-1 rounded-md text-xs font-bold bg-red-50 text-error border border-red-200 hover:bg-error hover:text-white transition inline-flex items-center gap-1",
+                "px-3 py-1 rounded-md text-xs font-bold bg-red-50 text-error border border-red-200 hover:bg-error hover:text-white transition inline-flex items-center gap-1 neu-raised-control",
             },
             iconNode("download", "text-[14px]"),
             dom("span", {}, "Tải bản gốc (chưa làm sạch)"),

@@ -14,6 +14,76 @@ async function scan(page, name) {
   return job.scan_id;
 }
 
+async function assertPointerPressElevation(page, selector) {
+  const loc = page.locator(selector);
+  await loc.waitFor({ state: "visible" });
+  await loc.scrollIntoViewIfNeeded();
+  const shadowState = () =>
+    loc.evaluate((el) => {
+      const s = String(getComputedStyle(el).boxShadow || "").trim();
+      if (!s || s === "none") return "flush";
+      return /\binset\b/i.test(s) ? "recessed" : "raised";
+    });
+  assert.equal(await shadowState(), "raised", `${selector} should be raised at rest`);
+  await loc.hover();
+  const box = await loc.boundingBox();
+  assert.ok(box && box.width > 0 && box.height > 0, `${selector} missing bounding box`);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  assert.equal(
+    await loc.evaluate((el) => el.matches(":active")),
+    true,
+    `${selector} should match :active during pointer-down`,
+  );
+  assert.equal(await shadowState(), "recessed", `${selector} should depress to recessed on pointer-down`);
+  await page.mouse.up();
+  await page.waitForFunction(
+    (sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return false;
+      const s = String(getComputedStyle(el).boxShadow || "").trim();
+      return s !== "" && s !== "none" && !/\binset\b/i.test(s);
+    },
+    selector,
+    { timeout: 2000 },
+  );
+  assert.equal(await shadowState(), "raised", `${selector} should return to raised on pointer-up`);
+}
+
+async function assertSelectOpenHoverElevation(page, selector) {
+  const loc = page.locator(selector);
+  await loc.waitFor({ state: "visible" });
+  const supportsOpen = await page.evaluate(() => CSS.supports("selector(:open)"));
+  const shadowState = () =>
+    loc.evaluate((el) => {
+      const s = String(getComputedStyle(el).boxShadow || "").trim();
+      if (!s || s === "none") return "flush";
+      return /\binset\b/i.test(s) ? "recessed" : "raised";
+    });
+  assert.equal(await shadowState(), "raised", `${selector} should be raised when closed`);
+  if (!supportsOpen) return;
+  await loc.hover();
+  await loc.click();
+  await page.waitForFunction((sel) => document.querySelector(sel)?.matches(":open") === true, selector, {
+    timeout: 2000,
+  });
+  await loc.hover();
+  assert.equal(await loc.evaluate((el) => el.matches(":open:hover")), true, `${selector} should match :open:hover`);
+  assert.equal(await shadowState(), "recessed", `${selector} should remain recessed while :open:hover`);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    (sel) => {
+      const el = document.querySelector(sel);
+      if (!el || el.matches(":open")) return false;
+      const s = String(getComputedStyle(el).boxShadow || "").trim();
+      return s !== "" && s !== "none" && !/\binset\b/i.test(s);
+    },
+    selector,
+    { timeout: 2000 },
+  );
+  assert.equal(await shadowState(), "raised", `${selector} should return to raised when closed`);
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.MALPDF_CHROMIUM_EXE || undefined });
   try {
@@ -49,6 +119,10 @@ async function scan(page, name) {
       await btn.waitFor({ state: "visible" });
       assert.equal(await btn.getAttribute("aria-disabled"), "true");
       assert.equal(await btn.evaluate((el) => el.disabled), false);
+      if (btnSel === "#btn-execute-disarm") {
+        await assertPointerPressElevation(page, btnSel);
+        await assertSelectOpenHoverElevation(page, "#cdr-mode-select");
+      }
       await btn.focus();
       await page.keyboard.press("Enter");
       await btn.click({ force: true });
@@ -102,6 +176,9 @@ async function scan(page, name) {
     assert.equal(graph.status(), 200);
     assert.match(graph.headers()["cache-control"], /immutable/);
     await page.locator("#vis-container canvas").waitFor();
+    await page.locator("#btn-graph-controls-toggle").click();
+    await assertPointerPressElevation(page, "#btn-graph-compact");
+    await page.locator("#btn-graph-controls-close").click();
     await page.locator("#tab-cdr").click();
 
     const secondUrl = origin + "/api/disarm/" + second + "?include_preview_images=false";
