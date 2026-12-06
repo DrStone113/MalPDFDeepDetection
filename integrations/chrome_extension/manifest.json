@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "MalPDF DeepDetection Guard",
+  "version": "1.0.0",
+  "description": "Scan PDF files and links with MalPDF DeepDetection, inspect Mondrian Conformal verdicts and 8-head threat taxonomy, copy CEF telemetry, and disarm PDFs with fail-closed CDR.",
+  "permissions": ["storage", "contextMenus", "activeTab"],
+  "host_permissions": ["https://drstone113-malpdfdetection.hf.space/*", "http://127.0.0.1/*", "http://localhost/*"],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "MalPDF DeepDetection",
+    "default_popup": "popup.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self';"
+  }
+}
