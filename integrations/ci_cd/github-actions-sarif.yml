@@ -1,0 +1,78 @@
+name: MalPDF DeepDetection SARIF Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      scan_path:
+        description: "Directory or PDF path to scan"
+        required: false
+        default: "docs"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  malpdf-sarif-scan:
+    name: PDF Threat & Policy Gate (ONNX)
+    runs-on: ubuntu-latest
+    env:
+      MALPDF_SCAN_PATH: ${{ github.event.inputs.scan_path || 'docs' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "production/requirements.txt"
+
+      - name: Install torch-free ONNX production dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r production/requirements.txt
+          pip install --no-deps -e .
+
+      - name: Run MalPDF Guard Scan (SARIF 2.1.0 + JSON)
+        id: malpdf_scan
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          PYTHONPATH=src:production malpdf guard-scan "${MALPDF_SCAN_PATH}" \
+            --recursive \
+            --backend onnx \
+            --json \
+            --sarif malpdf.sarif \
+            --fail-on-threat | tee malpdf-report.json
+          echo "exit_code=${PIPESTATUS[0]}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload SARIF 2.1.0 to GitHub Code Scanning
+        if: always() && hashFiles('malpdf.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: malpdf.sarif
+          category: malpdf-deepdetection
+
+      - name: Upload JSON scan artifact
+        if: always() && hashFiles('malpdf-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: malpdf-guard-report
+          path: |
+            malpdf.sarif
+            malpdf-report.json
+          retention-days: 14
+
+      - name: Enforce threat exit code gate
+        if: steps.malpdf_scan.outputs.exit_code != '0'
+        run: |
+          echo "MalPDF Guard failed with exit code ${SCAN_CODE} (10=MALICIOUS, 20=LOCKED/UNAVAILABLE, 2=IO/USAGE)"
+          exit "${SCAN_CODE}"
+        env:
+          SCAN_CODE: ${{ steps.malpdf_scan.outputs.exit_code }}

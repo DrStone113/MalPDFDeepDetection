@@ -1,0 +1,111 @@
+name: malpdf-enterprise
+
+x-malpdf-common: &malpdf-common
+  build:
+    context: ../..
+    dockerfile: production/Dockerfile
+  image: malpdf-deepdetection:enterprise-onnx
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  environment: &malpdf-env
+    PYTHONUNBUFFERED: "1"
+    PYTHONPATH: "/app/src:/app"
+    MALPDF_QUARANTINE_DIR: "/var/lib/malpdf/quarantine"
+
+services:
+  malpdf-api:
+    <<: *malpdf-common
+    container_name: malpdf-api
+    environment:
+      <<: *malpdf-env
+      PORT: "7860"
+      MALPDF_MAX_UPLOAD_MB: "${MALPDF_MAX_UPLOAD_MB:-100}"
+      MALPDF_API_KEYS: "${MALPDF_API_KEYS:-}"
+      MALPDF_WEBHOOK_URL: "${MALPDF_WEBHOOK_URL:-}"
+      MALPDF_WEBHOOK_SECRET: "${MALPDF_WEBHOOK_SECRET:-}"
+    ports:
+      - "${MALPDF_API_BIND:-127.0.0.1}:${MALPDF_API_PORT:-7860}:7860"
+    volumes:
+      - malpdf_quarantine:/var/lib/malpdf/quarantine
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  malpdf-smtp-relay:
+    <<: *malpdf-common
+    container_name: malpdf-smtp-relay
+    command:
+      - python
+      - -m
+      - malpdf.daemons.smtp_relay
+      - --listen-host
+      - "0.0.0.0"
+      - --listen-port
+      - "10025"
+      - --upstream-host
+      - "${SMTP_UPSTREAM_HOST:-host.docker.internal}"
+      - --upstream-port
+      - "${SMTP_UPSTREAM_PORT:-10026}"
+      - --mode
+      - "${SMTP_RELAY_MODE:-disarm-relay}"
+      - --quarantine-dir
+      - /var/lib/malpdf/quarantine
+      - --max-message-bytes
+      - "${SMTP_MAX_MESSAGE_BYTES:-26214400}"
+    ports:
+      - "${SMTP_RELAY_BIND:-127.0.0.1}:10025:10025"
+    volumes:
+      - malpdf_quarantine:/var/lib/malpdf/quarantine
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  malpdf-icap:
+    <<: *malpdf-common
+    container_name: malpdf-icap
+    command:
+      - python
+      - -m
+      - malpdf.daemons.icap_server
+      - --listen-host
+      - "0.0.0.0"
+      - --listen-port
+      - "1344"
+      - --mode
+      - "${ICAP_MODE:-disarm}"
+      - --max-body-bytes
+      - "${ICAP_MAX_BODY_BYTES:-52428800}"
+    ports:
+      - "${ICAP_BIND:-127.0.0.1}:1344:1344"
+
+  malpdf-folder-guard:
+    <<: *malpdf-common
+    container_name: malpdf-folder-guard
+    command:
+      - python
+      - -m
+      - malpdf.guard_cli
+      - watch-dir
+      - --inbox
+      - /data/inbox
+      - --clean-out
+      - /data/clean
+      - --quarantine-out
+      - /data/quarantine
+      - --audit-log
+      - /data/audit/events.jsonl
+      - --poll-seconds
+      - "${FOLDER_GUARD_POLL_SECONDS:-1.0}"
+      - --backend
+      - onnx
+    volumes:
+      - "${FOLDER_GUARD_INBOX:-./guard_data/inbox}:/data/inbox"
+      - "${FOLDER_GUARD_CLEAN:-./guard_data/clean}:/data/clean"
+      - "${FOLDER_GUARD_QUARANTINE:-./guard_data/quarantine}:/data/quarantine"
+      - "${FOLDER_GUARD_AUDIT:-./guard_data/audit}:/data/audit"
+
+volumes:
+  malpdf_quarantine:
