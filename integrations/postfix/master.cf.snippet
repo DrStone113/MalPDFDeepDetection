@@ -1,0 +1,23 @@
+# Append to /etc/postfix/master.cf and enable in /etc/postfix/main.cf:
+#   content_filter = malpdf-filter:[127.0.0.1]:10025
+#   receive_override_options = no_address_mappings
+
+# Outbound transport from Postfix into MalPDF SMTP content-filter relay (127.0.0.1:10025)
+malpdf-filter unix -       -       n       -       4       smtp
+    -o smtp_data_done_timeout=1200
+    -o smtp_send_xforward_command=no
+    -o disable_dns_lookups=yes
+    -o max_use=20
+
+# Reinjection smtpd receiving disarmed/verified mail back from MalPDF (127.0.0.1:10026)
+127.0.0.1:10026 inet n     -       n       -       10      smtpd
+    -o content_filter=
+    -o receive_override_options=no_unknown_recipient_checks,no_header_body_checks,no_milters
+    -o smtpd_helo_restrictions=
+    -o smtpd_client_restrictions=
+    -o smtpd_sender_restrictions=
+    -o smtpd_recipient_restrictions=permit_mynetworks,reject
+    -o mynetworks=127.0.0.0/8
+    -o smtpd_authorized_xforward_hosts=127.0.0.0/8
+    -o local_recipient_maps=
+    -o relay_recipient_maps=
