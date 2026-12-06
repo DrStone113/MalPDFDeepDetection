@@ -683,7 +683,38 @@ def test_webhook_public_dry_run_ssrf_block_and_hmac_loopback(
     try:
         hook_url = f"http://127.0.0.1:{port}/webhook"
         monkeypatch.setenv("MALPDF_WEBHOOK_URL", hook_url)
+        monkeypatch.setenv("MALPDF_WEBHOOK_SECRET", "server-env-top-secret-999")
         monkeypatch.setenv("MALPDF_ALLOW_INTERNAL_WEBHOOKS", "1")
+
+        pub_empty = onnx_client.post("/api/v1/webhook/test", json={})
+        assert pub_empty.status_code == 200
+        pub_empty_data = pub_empty.json()
+        assert pub_empty_data["delivered"] is False
+        assert pub_empty_data["dry_run"] is True
+        assert pub_empty_data["reason"] == "dry_run_in_public_open_mode"
+        assert pub_empty_data["target_url"] is None
+        assert hook_url not in json.dumps(pub_empty_data)
+        canon_body = json.dumps(
+            pub_empty_data["payload"], separators=(",", ":"), sort_keys=True, ensure_ascii=False
+        ).encode("utf-8")
+        assert (
+            verify_webhook_signature(
+                canon_body,
+                "server-env-top-secret-999",
+                int(pub_empty_data["timestamp"]),
+                pub_empty_data["signature"],
+            )
+            is False
+        )
+        assert (
+            verify_webhook_signature(
+                canon_body,
+                "",
+                int(pub_empty_data["timestamp"]),
+                pub_empty_data["signature"],
+            )
+            is True
+        )
 
         pub_resp = onnx_client.post(
             "/api/v1/webhook/test",
@@ -704,6 +735,8 @@ def test_webhook_public_dry_run_ssrf_block_and_hmac_loopback(
             hook_url,
             "http://169.254.169.254/latest/meta-data/",
             "http://10.0.0.5/internal",
+            "http://192.0.2.1/doc-range",
+            "http://[2001:db8::1]/doc-v6",
             "http://[::1]:8080/hook",
             "file:///etc/passwd",
         ):

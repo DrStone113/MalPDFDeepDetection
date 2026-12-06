@@ -34,7 +34,8 @@ def verify_webhook_signature(body_bytes: bytes, secret: str, timestamp: int, sig
 
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if (
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
@@ -136,8 +137,12 @@ def dispatch_webhook(
     timeout: float = _DEFAULT_TIMEOUT,
     max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
 ) -> dict[str, Any]:
-    effective_url = (target_url if target_url is not None else os.environ.get("MALPDF_WEBHOOK_URL", "")).strip()
-    effective_secret = secret if secret is not None else os.environ.get("MALPDF_WEBHOOK_SECRET", "")
+    if auth_mode != "api_key_verified":
+        effective_url = (target_url or "").strip()
+        effective_secret = secret or ""
+    else:
+        effective_url = (target_url if target_url is not None else os.environ.get("MALPDF_WEBHOOK_URL", "")).strip()
+        effective_secret = secret if secret is not None else os.environ.get("MALPDF_WEBHOOK_SECRET", "")
 
     body_bytes = json.dumps(event_payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
     ts = int(time.time())
