@@ -163,6 +163,15 @@ async function assertSelectOpenHoverElevation(page, selector) {
     await page.locator("#tab-scan").click();
     const second = await scan(page, "Bản B.pdf");
     assert.equal(await page.locator("#card-prob").isVisible(), true);
+    assert.ok((await page.locator("#ev-view-components").boundingBox()).height > 0);
+    const initialTimelineBox = await page.locator("#ev-view-timeline").boundingBox();
+    assert.equal(initialTimelineBox === null || initialTimelineBox.height === 0, true);
+    await page.locator("#ev-tab-timeline").click();
+    assert.ok((await page.locator("#ev-view-timeline").boundingBox()).height > 0);
+    const hiddenCompBox = await page.locator("#ev-view-components").boundingBox();
+    assert.equal(hiddenCompBox === null || hiddenCompBox.height === 0, true);
+    await page.locator("#ev-tab-components").click();
+    assert.ok((await page.locator("#ev-view-components").boundingBox()).height > 0);
     const firstResponse = page.waitForResponse((r) => r.url() === url);
     release();
     assert.equal((await firstResponse).status(), 200);

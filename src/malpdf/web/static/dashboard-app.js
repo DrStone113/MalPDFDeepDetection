@@ -3190,8 +3190,8 @@ function switchEvidenceTab(tab) {
   for (const button of tablist.querySelectorAll('[role="tab"]')) {
     button.className =
       button.dataset.tab === tab
-        ? "px-3.5 py-1 rounded-md bg-white text-primary-container shadow-xs border border-slate-200 transition flex items-center gap-1.5"
-        : "px-3.5 py-1 rounded-md text-on-surface-variant hover:text-on-surface transition flex items-center gap-1.5";
+        ? "px-3.5 py-1 rounded-md bg-white text-primary-container shadow-xs border border-slate-200 transition flex items-center gap-1.5 whitespace-nowrap"
+        : "px-3.5 py-1 rounded-md text-on-surface-variant hover:text-on-surface transition flex items-center gap-1.5 whitespace-nowrap";
   }
 }
 
@@ -3353,6 +3353,7 @@ function wireDashboardEvents() {
   const byId = (id) => document.getElementById(id);
   wireTablist(byId("primary-tablist"), (tab) => switchTab(tab, { fromTabButton: true }), { activateOnFocus: false });
   wireTablist(byId("evidence-tablist"), switchEvidenceTab, { activateOnFocus: true });
+  switchEvidenceTab("components");
   wireTablist(byId("ai-tablist"), switchAITab, { activateOnFocus: true });
   wireTablist(byId("siem-tablist"), switchSiemSubTab, { activateOnFocus: true });
   for (const tab of ["components", "timeline"]) {

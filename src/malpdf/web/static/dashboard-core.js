@@ -193,15 +193,18 @@ export function syncGraphPopover(open) {
 }
 
 export function updateTabs(tablist, selected, untilFound = false) {
+  const useUntilFound = Boolean(
+    untilFound && typeof HTMLElement !== "undefined" && "onbeforematch" in HTMLElement.prototype,
+  );
   for (const tab of tablist.querySelectorAll('[role="tab"]')) {
     const active = tab.dataset.tab === selected;
     tab.setAttribute("aria-selected", String(active));
     tab.tabIndex = active ? 0 : -1;
     const panel = document.getElementById(tab.getAttribute("aria-controls"));
     if (!panel) continue;
-    panel.classList.toggle("hidden", !active && !untilFound);
+    panel.classList.toggle("hidden", !active && !useUntilFound);
     if (active) panel.removeAttribute("hidden");
-    else panel.setAttribute("hidden", untilFound ? "until-found" : "");
+    else panel.setAttribute("hidden", useUntilFound ? "until-found" : "");
   }
 }
 

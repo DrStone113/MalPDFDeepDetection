@@ -21,6 +21,8 @@ def _serve_bilingual_harness(
     probe_script: str,
     *,
     host_page: str | None = None,
+    head_script: str = "",
+    pre_module_script: str = "",
 ) -> tuple[ThreadingHTTPServer, threading.Thread]:
     scan_payload = {
         "scan_id": "scan-bilingual-01",
@@ -280,12 +282,14 @@ def _serve_bilingual_harness(
         "window.cancelAnimationFrame = (id) => clearTimeout(id);"
         "</script>"
     )
+    head_extra = f'<script nonce="test-nonce">{head_script}</script>' if head_script else ""
+    pre_mod = f'<script nonce="test-nonce">{pre_module_script}</script>' if pre_module_script else ""
     html = (
         TEMPLATE_PATH.read_text(encoding="utf-8")
         .replace("__MALPDF_CSP_NONCE__", "test-nonce")
         .replace("__MALPDF_ASSET_VERSION__", "1")
-        .replace("<head>", f"<head>{raf_shim}", 1)
-        .replace("</body>", f'<script type="module" nonce="test-nonce">{probe_script}</script></body>')
+        .replace("<head>", f"<head>{raf_shim}{head_extra}", 1)
+        .replace("</body>", f'{pre_mod}<script type="module" nonce="test-nonce">{probe_script}</script></body>')
     )
 
     class Handler(BaseHTTPRequestHandler):
@@ -1244,3 +1248,188 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     _assert_overlay(res["emptyScanUnfilteredOverlay"], threat_hidden=True, no_scan_hidden=True)
     _assert_overlay(res["clearedOverlay"], threat_hidden=True, no_scan_hidden=False)
     assert res["clearedCanvasCount"] == 0
+
+
+def test_evidence_subtabs_mutually_exclusive_in_safari_fallback_and_chromium_until_found(tmp_path: Path) -> None:
+    theme_css = (STATIC_DIR / "dashboard-theme.css").read_text(encoding="utf-8")
+    until_found_blocks = re.findall(
+        r'\[role="tabpanel"\]\[hidden="until-found"\]\s*\{([^}]*)\}',
+        theme_css,
+    )
+    assert until_found_blocks, "Expected [role='tabpanel'][hidden='until-found'] margin rule"
+    for body in until_found_blocks:
+        assert not re.search(r"\bdisplay\s*:", body), f"Must not set display on hidden=until-found: {body!r}"
+        assert not re.search(r"\bvisibility\s*:", body), f"Must not set visibility on hidden=until-found: {body!r}"
+
+    safari_head_script = "delete HTMLElement.prototype.onbeforematch;"
+    safari_pre_module = """
+window.__preModuleTimeline = (() => {
+  const panel = document.getElementById("ev-view-timeline");
+  return {
+    hiddenAttr: panel.getAttribute("hidden"),
+    hasHiddenClass: panel.classList.contains("hidden"),
+    display: getComputedStyle(panel).display,
+  };
+})();
+"""
+    common_probe = r"""
+const root = document.documentElement;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const measure = (id) => {
+  const el = document.getElementById(id);
+  const rect = el.getBoundingClientRect();
+  return {
+    hiddenAttr: el.getAttribute("hidden"),
+    hasHiddenClass: el.classList.contains("hidden"),
+    display: getComputedStyle(el).display,
+    height: Math.round(rect.height),
+  };
+};
+(async () => {
+  try {
+    for (let i = 0; i < 60 && !window.__malpdfDebug; i++) await sleep(25);
+    const postInitTime = measure("ev-view-timeline");
+    const dt = new DataTransfer();
+    dt.items.add(new File(["%PDF-1.7\n%%EOF\n"], "threat_sample.pdf", { type: "application/pdf" }));
+    const fileInput = document.getElementById("file-input");
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let i = 0; i < 80 && document.getElementById("results-panel").classList.contains("hidden"); i++) {
+      await sleep(25);
+    }
+    await sleep(60);
+
+    const initComp = measure("ev-view-components");
+    const initTime = measure("ev-view-timeline");
+
+    document.getElementById("ev-tab-timeline").click();
+    await sleep(40);
+    const afterTimeTabSelected = document.getElementById("ev-tab-timeline").getAttribute("aria-selected");
+    const afterTimeTabNowrap = document.getElementById("ev-tab-timeline").classList.contains("whitespace-nowrap");
+    const afterTimeComp = measure("ev-view-components");
+    const afterTimeTime = measure("ev-view-timeline");
+
+    document.getElementById("ev-tab-components").click();
+    await sleep(40);
+    const afterBackTabSelected = document.getElementById("ev-tab-components").getAttribute("aria-selected");
+    const afterBackTabNowrap = document.getElementById("ev-tab-components").classList.contains("whitespace-nowrap");
+    const afterBackComp = measure("ev-view-components");
+    const afterBackTime = measure("ev-view-timeline");
+
+    let nativeReveal = null;
+    if ("onbeforematch" in HTMLElement.prototype) {
+      let sawNativeBeforematch = false;
+      document.getElementById("ev-view-timeline").addEventListener(
+        "beforematch",
+        () => {
+          sawNativeBeforematch = true;
+        },
+        { once: true },
+      );
+      window.location.hash = "#mitre-card-title";
+      await sleep(80);
+      nativeReveal = {
+        sawNativeBeforematch,
+        tabSelected: document.getElementById("ev-tab-timeline").getAttribute("aria-selected"),
+        comp: measure("ev-view-components"),
+        time: measure("ev-view-timeline"),
+      };
+    }
+
+    root.dataset.evTabResult = JSON.stringify({
+      preModule: window.__preModuleTimeline || null,
+      postInitTime,
+      supportsOnBeforeMatch: "onbeforematch" in HTMLElement.prototype,
+      initComp,
+      initTime,
+      afterTimeTabSelected,
+      afterTimeTabNowrap,
+      afterTimeComp,
+      afterTimeTime,
+      afterBackTabSelected,
+      afterBackTabNowrap,
+      afterBackComp,
+      afterBackTime,
+      nativeReveal,
+    });
+  } catch (err) {
+    root.dataset.runtimeError = String(err?.stack || err);
+  }
+})();
+"""
+
+    safari_server, _ = _serve_bilingual_harness(
+        common_probe,
+        head_script=safari_head_script,
+        pre_module_script=safari_pre_module,
+    )
+    try:
+        s_port = safari_server.server_address[1]
+        s_attrs = _browser_attributes(
+            tmp_path,
+            url=f"http://127.0.0.1:{s_port}/",
+            extra_args=["--window-size=414,896", "--force-prefers-reduced-motion"],
+            virtual_time_budget=15000,
+            profile_name="evidence-tabs-safari-fallback",
+        )
+    finally:
+        safari_server.shutdown()
+        safari_server.server_close()
+
+    assert "data-runtime-error" not in s_attrs, s_attrs.get("data-runtime-error")
+    s_res = json.loads(s_attrs["data-ev-tab-result"])
+    assert s_res["supportsOnBeforeMatch"] is False
+    assert s_res["preModule"] == {"hiddenAttr": "", "hasHiddenClass": True, "display": "none"}
+    assert s_res["postInitTime"]["hiddenAttr"] == ""
+    assert s_res["postInitTime"]["hasHiddenClass"] is True
+    assert s_res["initComp"]["height"] > 0 and s_res["initComp"]["display"] != "none"
+    assert s_res["initTime"]["hiddenAttr"] == ""
+    assert s_res["initTime"]["hasHiddenClass"] is True
+    assert s_res["initTime"]["display"] == "none"
+    assert s_res["initTime"]["height"] == 0
+    assert s_res["afterTimeTabSelected"] == "true"
+    assert s_res["afterTimeTabNowrap"] is True
+    assert s_res["afterTimeComp"]["hiddenAttr"] == ""
+    assert s_res["afterTimeComp"]["hasHiddenClass"] is True
+    assert s_res["afterTimeComp"]["display"] == "none"
+    assert s_res["afterTimeComp"]["height"] == 0
+    assert s_res["afterTimeTime"]["height"] > 0 and s_res["afterTimeTime"]["display"] != "none"
+    assert s_res["afterBackTabSelected"] == "true"
+    assert s_res["afterBackTabNowrap"] is True
+    assert s_res["afterBackComp"]["height"] > 0 and s_res["afterBackComp"]["display"] != "none"
+    assert s_res["afterBackTime"]["display"] == "none" and s_res["afterBackTime"]["height"] == 0
+
+    chrome_server, _ = _serve_bilingual_harness(common_probe)
+    try:
+        c_port = chrome_server.server_address[1]
+        c_attrs = _browser_attributes(
+            tmp_path,
+            url=f"http://127.0.0.1:{c_port}/",
+            extra_args=["--window-size=1440,960", "--force-prefers-reduced-motion"],
+            virtual_time_budget=15000,
+            profile_name="evidence-tabs-chromium-until-found",
+        )
+    finally:
+        chrome_server.shutdown()
+        chrome_server.server_close()
+
+    assert "data-runtime-error" not in c_attrs, c_attrs.get("data-runtime-error")
+    c_res = json.loads(c_attrs["data-ev-tab-result"])
+    assert c_res["supportsOnBeforeMatch"] is True
+    assert c_res["postInitTime"]["hiddenAttr"] == "until-found"
+    assert c_res["postInitTime"]["hasHiddenClass"] is False
+    assert c_res["initComp"]["height"] > 0
+    assert c_res["initTime"]["hiddenAttr"] == "until-found"
+    assert c_res["initTime"]["hasHiddenClass"] is False
+    assert c_res["initTime"]["height"] == 0
+    assert c_res["afterTimeComp"]["hiddenAttr"] == "until-found"
+    assert c_res["afterTimeComp"]["height"] == 0
+    assert c_res["afterTimeTime"]["height"] > 0
+    assert c_res["afterBackComp"]["height"] > 0
+    assert c_res["afterBackTime"]["hiddenAttr"] == "until-found"
+    assert c_res["afterBackTime"]["height"] == 0
+    assert c_res["nativeReveal"]["sawNativeBeforematch"] is True
+    assert c_res["nativeReveal"]["tabSelected"] == "true"
+    assert c_res["nativeReveal"]["time"]["height"] > 0
+    assert c_res["nativeReveal"]["comp"]["hiddenAttr"] == "until-found"
+    assert c_res["nativeReveal"]["comp"]["height"] == 0

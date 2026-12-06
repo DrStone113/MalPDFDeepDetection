@@ -1486,7 +1486,6 @@ morph-icon > svg {
 }
 
 [role="tabpanel"][hidden="until-found"] {
-  display: block;
   margin-block: 0;
 }
 
