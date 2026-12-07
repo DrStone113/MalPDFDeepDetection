@@ -379,9 +379,37 @@ export function animateValue(id, start, end, duration, decimals = 0, suffix = ""
 }
 
 export function formatBytesVi(bytes) {
-  const n = Number(bytes || 0);
-  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / 1024).toFixed(1)} KB`;
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (Math.round((n / 1024) * 10) < 10240) return `${(n / 1024).toFixed(1)} KB`;
+  if (Math.round((n / (1024 * 1024)) * 10) < 10240) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatTransferRate(bytesPerSec) {
+  const bps = Number(bytesPerSec);
+  if (!Number.isFinite(bps) || bps <= 0) return "";
+  if (bps < 1024) return `${Math.max(1, Math.round(bps))} B/s`;
+  if (Math.round((bps / 1024) * 10) < 10240) return `${(bps / 1024).toFixed(1)} KB/s`;
+  if (Math.round((bps / (1024 * 1024)) * 10) < 10240) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${(bps / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+}
+
+export function formatEtaDuration(etaSec, lang = appState.lang) {
+  const sec = Number(etaSec);
+  if (!Number.isFinite(sec) || sec < 1 || sec > 86400) return "";
+  const s = Math.ceil(sec);
+  const en = lang === "en";
+  if (s < 60) return en ? `~${s}s left` : `còn ~${s}s`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return en ? (r > 0 ? `~${m}m ${r}s left` : `~${m}m left`) : r > 0 ? `còn ~${m}p ${r}s` : `còn ~${m}p`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return en ? (m > 0 ? `~${h}h ${m}m left` : `~${h}h left`) : m > 0 ? `còn ~${h}g ${m}p` : `còn ~${h}g`;
 }
 
 export const _API_ERROR_VI = {

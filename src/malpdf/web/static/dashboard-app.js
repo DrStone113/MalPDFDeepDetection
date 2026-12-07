@@ -20,6 +20,8 @@ import {
   copyText,
   dom,
   formatBytesVi,
+  formatEtaDuration,
+  formatTransferRate,
   icon as iconNode,
   initTrustedTypes,
   mailOutcome,
@@ -327,16 +329,18 @@ function syncLiveOverlayLocale() {
       if (state.phase === "preparing") {
         subtext.textContent = t("scan_preparing_sub");
       } else if (Number.isFinite(state.loaded) && Number.isFinite(state.total) && state.total > 0) {
-        const etaPart =
-          state.etaSec >= 1
-            ? en
-              ? ` • ~${Math.ceil(state.etaSec)}s left`
-              : ` • còn ~${Math.ceil(state.etaSec)}s`
-            : "";
-        const speedStr = `${state.mbps.toFixed(1)} MiB/s${etaPart}`;
-        subtext.textContent = en
-          ? `Sent ${formatBytesVi(state.loaded)} / ${formatBytesVi(state.total)} • ${speedStr}`
-          : `Đã gửi ${formatBytesVi(state.loaded)} / ${formatBytesVi(state.total)} • ${speedStr}`;
+        const payloadTotal =
+          Number.isFinite(state.transferBytes) && state.transferBytes > 0 ? state.transferBytes : state.total;
+        const displayLoaded =
+          state.loaded >= state.total
+            ? payloadTotal
+            : Math.min(payloadTotal, Math.round((state.loaded / state.total) * payloadTotal));
+        const sentPart = en
+          ? `Sent ${formatBytesVi(displayLoaded)} / ${formatBytesVi(payloadTotal)}`
+          : `Đã gửi ${formatBytesVi(displayLoaded)} / ${formatBytesVi(payloadTotal)}`;
+        const ratePart = formatTransferRate(Number.isFinite(state.bps) ? state.bps : (state.mbps || 0) * 1024 * 1024);
+        const etaPart = formatEtaDuration(state.etaSec, appState.lang);
+        subtext.textContent = [sentPart, ratePart, etaPart].filter(Boolean).join(" • ");
       } else {
         subtext.textContent = en
           ? `Uploading ${formatBytesVi(state.transferBytes ?? state.fileSize)} to server...`
@@ -750,6 +754,7 @@ async function handleFileSelect(file) {
   const uploadBadge = document.getElementById("doc-upload-badge");
   const laser = document.getElementById("scan-laser-line");
   const sizeText = document.getElementById("scan-file-size");
+  const progressTrack = document.getElementById("scan-progress-track");
   const progressBar = document.getElementById("scan-progress-bar");
   const progressPct = document.getElementById("scan-progress-pct");
   const step1Label = document.getElementById("scan-step-1-label");
@@ -800,6 +805,7 @@ async function handleFileSelect(file) {
   }
   if (laser) laser.classList.add("hidden");
   if (sizeText) sizeText.textContent = formatBytesVi(file.size);
+  if (progressTrack) progressTrack.setAttribute("aria-valuenow", "0");
   if (progressBar) {
     progressBar.className = "h-2 bg-sky-500 rounded-full transition-all duration-150";
     progressBar.style.width = "0%";
@@ -816,6 +822,7 @@ async function handleFileSelect(file) {
     loaded: null,
     total: null,
     pct: 0,
+    bps: 0,
     mbps: 0,
     etaSec: 0,
     uploadSec: 0,
@@ -834,6 +841,7 @@ async function handleFileSelect(file) {
       uploadBadge.classList.remove("flex");
     }
     if (laser) laser.classList.remove("hidden");
+    if (progressTrack) progressTrack.setAttribute("aria-valuenow", "100");
     if (progressBar) {
       progressBar.className = "h-2 bg-primary-container shimmer-bar rounded-full transition-all duration-200";
       progressBar.style.width = "100%";
@@ -867,10 +875,12 @@ async function handleFileSelect(file) {
       if (e.lengthComputable && e.total > 0) {
         const pct = Math.min(99, Math.round((e.loaded / e.total) * 100));
         const elapsedSec = Math.max(0.05, (performance.now() - uploadStartedAt) / 1000);
-        const mbps = e.loaded / (1024 * 1024) / elapsedSec;
+        const bps = e.loaded > 0 ? e.loaded / elapsedSec : 0;
+        const mbps = bps / (1024 * 1024);
         const remainBytes = Math.max(0, e.total - e.loaded);
-        const etaSec = mbps > 0.01 ? remainBytes / (1024 * 1024) / mbps : 0;
+        const etaSec = bps >= 1 && remainBytes > 0 ? remainBytes / bps : 0;
         if (progressBar) progressBar.style.width = `${pct}%`;
+        if (progressTrack) progressTrack.setAttribute("aria-valuenow", String(pct));
         if (progressPct) progressPct.textContent = `${pct}%`;
         appState.liveOverlayState = {
           ...(appState.liveOverlayState || {}),
@@ -880,6 +890,7 @@ async function handleFileSelect(file) {
           loaded: e.loaded,
           total: e.total,
           pct,
+          bps,
           mbps,
           etaSec,
         };
@@ -927,6 +938,9 @@ async function handleFileSelect(file) {
         return;
       }
       if (body !== file) xhr.setRequestHeader("X-MalPDF-Upload-Encoding", "gzip");
+      if (sizeText && Number.isFinite(body?.size) && body.size >= 0) {
+        sizeText.textContent = formatBytesVi(body.size);
+      }
       if (appState.liveOverlayState) {
         appState.liveOverlayState.phase = "uploading";
         appState.liveOverlayState.transferBytes = body.size;
