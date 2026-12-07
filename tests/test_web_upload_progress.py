@@ -341,79 +341,83 @@ def _serve_real_malpdf_app(
         from fastapi.testclient import TestClient
 
         client_lock = threading.Lock()
-        with TestClient(web_app_module.app) as client:
+        client_holder: list[TestClient] = []
 
-            class BridgeHandler(BaseHTTPRequestHandler):
-                def log_message(self, format: str, *args: object) -> None:
+        class BridgeHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def _forward(self, method: str) -> None:
+                if method == "GET" and self.path == "/favicon.ico":
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                if method == "GET" and self.path == "/__test_fixture.pdf" and pdf_bytes is not None:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Content-Length", str(len(pdf_bytes)))
+                    self.end_headers()
+                    self.wfile.write(pdf_bytes)
+                    return
+                if method == "GET" and self.path == "/host" and host_page is not None:
+                    raw = host_page.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
                     return
 
-                def _forward(self, method: str) -> None:
-                    if method == "GET" and self.path == "/favicon.ico":
-                        self.send_response(204)
-                        self.end_headers()
-                        return
-                    if method == "GET" and self.path == "/__test_fixture.pdf" and pdf_bytes is not None:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/pdf")
-                        self.send_header("Content-Length", str(len(pdf_bytes)))
-                        self.end_headers()
-                        self.wfile.write(pdf_bytes)
-                        return
-                    if method == "GET" and self.path == "/host" and host_page is not None:
-                        raw = host_page.encode("utf-8")
-                        self.send_response(200)
-                        self.send_header("Content-Type", "text/html; charset=utf-8")
-                        self.send_header("Content-Length", str(len(raw)))
-                        self.end_headers()
-                        self.wfile.write(raw)
-                        return
+                content_len = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(content_len) if content_len > 0 else b""
+                req_headers = {
+                    k: v for k, v in self.headers.items() if k.lower() not in {"host", "content-length", "connection"}
+                }
+                with client_lock:
+                    resp = client_holder[0].request(method, self.path, content=body, headers=req_headers)
 
-                    content_len = int(self.headers.get("Content-Length") or "0")
-                    body = self.rfile.read(content_len) if content_len > 0 else b""
-                    req_headers = {
-                        k: v
-                        for k, v in self.headers.items()
-                        if k.lower() not in {"host", "content-length", "connection"}
-                    }
-                    with client_lock:
-                        resp = client.request(method, self.path, content=body, headers=req_headers)
+                payload = resp.content
+                if method == "GET" and self.path.split("?", 1)[0] in {"/", "/ui"} and inject_init_script:
+                    csp = resp.headers.get("content-security-policy", "")
+                    nonce_match = re.search(r"'nonce-([^']+)'", csp)
+                    nonce = nonce_match.group(1) if nonce_match else ""
+                    nonce_attr = f' nonce="{nonce}"' if nonce else ""
+                    text = payload.decode("utf-8")
+                    text = text.replace("<head>", f"<head><script{nonce_attr}>{inject_init_script}</script>", 1)
+                    payload = text.encode("utf-8")
 
-                    payload = resp.content
-                    if method == "GET" and self.path.split("?", 1)[0] in {"/", "/ui"} and inject_init_script:
-                        csp = resp.headers.get("content-security-policy", "")
-                        nonce_match = re.search(r"'nonce-([^']+)'", csp)
-                        nonce = nonce_match.group(1) if nonce_match else ""
-                        nonce_attr = f' nonce="{nonce}"' if nonce else ""
-                        text = payload.decode("utf-8")
-                        text = text.replace("<head>", f"<head><script{nonce_attr}>{inject_init_script}</script>", 1)
-                        payload = text.encode("utf-8")
+                self.send_response(resp.status_code)
+                for key, value in resp.headers.multi_items():
+                    if key.lower() in {"content-length", "transfer-encoding", "content-encoding", "connection"}:
+                        continue
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
 
-                    self.send_response(resp.status_code)
-                    for key, value in resp.headers.multi_items():
-                        if key.lower() in {"content-length", "transfer-encoding", "content-encoding", "connection"}:
-                            continue
-                        self.send_header(key, value)
-                    self.send_header("Content-Length", str(len(payload)))
-                    self.end_headers()
-                    self.wfile.write(payload)
+            def do_GET(self) -> None:
+                self._forward("GET")
 
-                def do_GET(self) -> None:
-                    self._forward("GET")
+            def do_POST(self) -> None:
+                self._forward("POST")
 
-                def do_POST(self) -> None:
-                    self._forward("POST")
+            def do_DELETE(self) -> None:
+                self._forward("DELETE")
 
-                def do_DELETE(self) -> None:
-                    self._forward("DELETE")
-
-            httpd = ThreadingHTTPServer(("127.0.0.1", 0), BridgeHandler)
-            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-            thread.start()
-            try:
-                yield f"http://127.0.0.1:{httpd.server_address[1]}"
-            finally:
-                httpd.shutdown()
-                httpd.server_close()
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), BridgeHandler)
+        origin = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            with TestClient(web_app_module.app, base_url=origin) as client:
+                client_holder.append(client)
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    yield origin
+                finally:
+                    httpd.shutdown()
+                    thread.join(timeout=5.0)
+        finally:
+            httpd.server_close()
     finally:
         web_app_module.session_registry.quarantine_root = original_quarantine_root
 
