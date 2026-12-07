@@ -158,6 +158,22 @@ async function assertSelectOpenHoverElevation(page, selector) {
     assert.ok(await page.locator("#status-action").innerText());
     assert.equal(await page.locator("#scan-details").count(), 0);
     assert.equal(await page.locator("#card-prob").isVisible(), true);
+    const progressTrack = page.locator("#scan-progress-track");
+    assert.equal(await progressTrack.getAttribute("role"), "progressbar");
+    assert.equal(await progressTrack.getAttribute("aria-valuemin"), "0");
+    assert.equal(await progressTrack.getAttribute("aria-valuemax"), "100");
+    assert.equal(await progressTrack.getAttribute("aria-labelledby"), "scan-spinner-text");
+    assert.equal(await progressTrack.getAttribute("tabindex"), null);
+    const coreAsset = await page.request.get(origin + "/assets/dashboard-core.js");
+    assert.equal(coreAsset.status(), 200);
+    const coreModule = await import(
+      `data:text/javascript;base64,${Buffer.from(await coreAsset.text(), "utf8").toString("base64")}`
+    );
+    assert.equal(typeof coreModule.formatTransferRate, "function");
+    assert.equal(coreModule.formatTransferRate(18.35 * 1024), "18.4 KB/s");
+    assert.equal(coreModule.formatTransferRate(512), "512 B/s");
+    assert.equal(coreModule.formatTransferRate(1023.99 * 1024), "1.0 MB/s");
+    assert.equal(coreModule.formatTransferRate(0), "");
     await page.locator("#tab-cdr").click();
     const url = origin + "/api/disarm/" + first + "?include_preview_images=false";
     let requests = 0;
