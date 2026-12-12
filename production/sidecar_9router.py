@@ -305,7 +305,7 @@ class _SidecarRuntime:
                 )
                 if comp_valid:
                     s_code, s_doc = _loopback_json(
-                        "POST", f"{base_url}/_supervisor/sync", self._api_key, body={}, timeout=20.0
+                        "POST", f"{base_url}/_supervisor/sync", self._api_key, body={}, timeout=60.0
                     )
                     sync_ok = (
                         s_code == 200

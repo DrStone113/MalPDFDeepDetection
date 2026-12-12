@@ -9,4 +9,6 @@ zxing-cpp>=2.2,<3
 pypdf>=5.0,<7
 esprima==4.0.1
 pyyaml>=6.0,<7
+rapidocr-onnxruntime==1.4.4
+
 

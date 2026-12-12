@@ -42,6 +42,12 @@ def register_sidecar_provider(provider: Callable[[], CloudProviderConfig | None]
     _sidecar_provider = provider
 
 
+def get_registered_sidecar_config() -> CloudProviderConfig | None:
+    if _sidecar_provider is None:
+        return None
+    return _sidecar_provider()
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None

@@ -15,6 +15,7 @@ if str(PROD_ROOT) not in sys.path:
     sys.path.insert(0, str(PROD_ROOT))
 
 os.environ["GRADIO_SSR_MODE"] = "false"
+os.environ.setdefault("MALPDF_ENABLE_TIER2_9ROUTER_TRIAGE", "1")
 os.environ.setdefault(
     "MALPDF_QUARANTINE_DIR",
     str(Path(tempfile.gettempdir()) / "malpdf_quarantine"),

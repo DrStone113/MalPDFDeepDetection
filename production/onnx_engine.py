@@ -52,6 +52,7 @@ from malpdf.scanner.forensic import (
 from malpdf.scanner.ingestion import InstantPDFIngestion
 from malpdf.scanner.static_evidence import compute_benign_structural_consistency
 from malpdf.scanner.threat_intel import ThreatIntelProvider, inspect_threat_intel
+from malpdf.scanner.tier2_triage import NineRouterSemanticTriager, run_tier2_cascade_if_enabled
 from malpdf.scanner.uri_head import URILexicalHeadScorer
 from onnx_taxonomy import ONNXThreatTaxonomyClassifier
 
@@ -125,6 +126,8 @@ class ONNXMalPDFScannerEngine:
         threat_intel: ThreatIntelProvider | None = None,
         v4_contract_path: Path | str | None = None,
         conformal_dir: Path | str | None = None,
+        enable_tier2_triage: bool | None = None,
+        tier2_triager: NineRouterSemanticTriager | None = None,
     ) -> None:
         if conformal_dir is not None and v4_contract_path is None:
             raise ValueError("candidate_conformal_requires_v4_contract")
@@ -139,6 +142,12 @@ class ONNXMalPDFScannerEngine:
         self.ood_threshold = ood_threshold
         self.device = "onnxruntime-cpu"
         self.threat_intel = threat_intel
+        self.enable_tier2_triage = (
+            os.environ.get("MALPDF_ENABLE_TIER2_9ROUTER_TRIAGE", "").strip() == "1"
+            if enable_tier2_triage is None
+            else bool(enable_tier2_triage)
+        )
+        self.tier2_triager = tier2_triager or NineRouterSemanticTriager()
         self.model_sha256: str | None = None
         self.contract_sha256: str | None = (
             hashlib.sha256(raw_cand_contract).hexdigest() if raw_cand_contract is not None else None
@@ -699,6 +708,7 @@ class ONNXMalPDFScannerEngine:
         explain: bool = True,
         *,
         password: str | None = None,
+        tier2_triage: bool | None = None,
     ) -> ScanResult:
         if not self.weights_loaded:
             raise RuntimeError("ONNX model weights unavailable")
@@ -1083,6 +1093,33 @@ class ONNXMalPDFScannerEngine:
         if explain:
             forensic_dossier["threat_taxonomy"] = taxonomy_info
 
+        final_score_source = binary_score_source(ingest_data, raw_prob, prob)
+        run_tier2 = self.enable_tier2_triage if tier2_triage is None else bool(tier2_triage)
+        if run_tier2:
+            conf_state = (forensic_dossier.get("conformal_analysis") or {}).get("conformal_state")
+            visual_ocr, tier2_res = run_tier2_cascade_if_enabled(
+                triager=self.tier2_triager,
+                pdf_bytes=data,
+                file_name=file_name,
+                pages_count=pages_count,
+                file_size_bytes=file_size,
+                ingest_data=ingest_data,
+                tier1_verdict=verdict,
+                raw_prob=raw_prob,
+                conformal_state=conf_state,
+                password_locked=password_locked,
+                threat_intel_hit=bool((ingest_data.get("threat_intel") or {}).get("hit")),
+            )
+            if visual_ocr is not None:
+                forensic_dossier["visual_ocr_analysis"] = visual_ocr
+            forensic_dossier["tier2_semantic_triage"] = tier2_res
+            if tier2_res.get("promoted_to_malicious") and tier2_res.get("effective_probability") is not None:
+                verdict = "MALICIOUS"
+                prob = float(tier2_res["effective_probability"])
+                final_score_source = "tier2_9router_semantic_triage"
+                t2_conf = float(tier2_res.get("triage_confidence") or 0.0)
+                confidence = "HIGH" if t2_conf >= 0.88 else "MEDIUM"
+
         latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         return ScanResult(
@@ -1092,7 +1129,7 @@ class ONNXMalPDFScannerEngine:
             verdict=verdict,
             malware_probability=prob,
             raw_model_probability=raw_prob,
-            score_source=binary_score_source(ingest_data, raw_prob, prob),
+            score_source=final_score_source,
             confidence=confidence,
             ood_score=energy_score,
             is_ood=is_ood,
@@ -1113,10 +1150,12 @@ class ONNXMalPDFScannerEngine:
         self,
         file_path: str | Path,
         explain: bool = True,
+        *,
+        tier2_triage: bool | None = None,
     ) -> ScanResult:
         path = Path(file_path)
         data, _ = self.ingestion.read_bytes(path)
-        return self.scan_bytes(data, file_name=path.name, explain=explain)
+        return self.scan_bytes(data, file_name=path.name, explain=explain, tier2_triage=tier2_triage)
 
     @staticmethod
     def _excise_pdf_triggers_pikepdf(
@@ -1313,14 +1352,16 @@ class ONNXMalPDFScannerEngine:
 
             before_eids = [str(r.get("evidence_id")) for r in raw_recs]
             res_surgical = (
-                self.scan_bytes(surgical_bytes, file_name=f"surgical_{file_name}", explain=False)
+                self.scan_bytes(surgical_bytes, file_name=f"surgical_{file_name}", explain=False, tier2_triage=False)
                 if surgical_bytes is not None
                 else None
             )
             if full_bytes is not None and surgical_keys == full_keys and res_surgical is not None:
                 res_full = res_surgical
             elif full_bytes is not None:
-                res_full = self.scan_bytes(full_bytes, file_name=f"ablated_{file_name}", explain=False)
+                res_full = self.scan_bytes(
+                    full_bytes, file_name=f"ablated_{file_name}", explain=False, tier2_triage=False
+                )
             else:
                 res_full = res_surgical
 

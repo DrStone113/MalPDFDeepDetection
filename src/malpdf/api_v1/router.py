@@ -474,6 +474,7 @@ def build_api_v1_router(
         request: Request,
         explain: bool = Query(default=False),
         password: str | None = Query(default=None),
+        tier2_triage: bool | None = Query(default=None),
     ) -> JSONResponse:
         _auth_mode, tenant_id = verify_v1_api_key(request)
         max_bytes = int(max_upload_bytes_getter())
@@ -483,12 +484,16 @@ def build_api_v1_router(
         _validate_pdf_bytes(raw_bytes, max_bytes)
         effective_explain = _parse_bool_flag(form_fields.get("explain"), explain)
         effective_password = form_fields.get("password") if "password" in form_fields else password
+        effective_tier2 = (
+            _parse_bool_flag(form_fields.get("tier2_triage"), False) if "tier2_triage" in form_fields else tier2_triage
+        )
 
         scanner = get_scanner()
+        scan_kw: dict[str, Any] = {"password": effective_password}
+        if effective_tier2 is not None:
+            scan_kw["tier2_triage"] = effective_tier2
         try:
-            scan_res = await run_in_threadpool(
-                scanner.scan_bytes, raw_bytes, filename, effective_explain, password=effective_password
-            )
+            scan_res = await run_in_threadpool(scanner.scan_bytes, raw_bytes, filename, effective_explain, **scan_kw)
         except (ValueError, RuntimeError) as exc:
             detail = str(exc).replace(effective_password, "[redacted]") if effective_password else str(exc)
             raise HTTPException(status_code=422 if isinstance(exc, ValueError) else 503, detail=detail) from None
@@ -559,6 +564,8 @@ def build_api_v1_router(
         if effective_explain:
             payload["graph_nodes"] = res_dict.get("graph_nodes") or []
             payload["graph_edges"] = res_dict.get("graph_edges") or []
+        if isinstance(dossier.get("tier2_semantic_triage"), dict):
+            payload["tier2_semantic_triage"] = dossier["tier2_semantic_triage"]
 
         prob_val = res_dict.get("malware_probability")
         headers = {
@@ -611,7 +618,11 @@ def build_api_v1_router(
                 mode=effective_mode,
                 rescore_fn=(
                     lambda candidate: scanner.scan_bytes(
-                        candidate, file_name=f"cf_{filename}", explain=False, password=effective_password
+                        candidate,
+                        file_name=f"cf_{filename}",
+                        explain=False,
+                        password=effective_password,
+                        tier2_triage=False,
                     ).to_dict()
                 )
                 if effective_mode == "minimal_cut"

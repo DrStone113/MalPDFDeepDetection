@@ -354,7 +354,7 @@ export function createSupervisor(options = {}) {
     syncIntervalMs = Number(env.SYNC_INTERVAL_SEC || 180) * 1000,
     startupTimeoutMs = 45000,
     shutdownBudgetMs = 8500,
-    fetchTimeoutMs = 15000,
+    fetchTimeoutMs = 45000,
   } = options;
   const root = path.resolve(dataDir);
   const dbPath = path.join(root, DB_FILE);
@@ -446,6 +446,36 @@ export function createSupervisor(options = {}) {
     }
   }
 
+  async function verifyRemoteDigestMatches(expectedDigest, signal) {
+    try {
+      const metaRes = await fetch(repoUrl, {
+        headers: hubHeaders,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(fetchTimeoutMs)]),
+      });
+      if (metaRes.status !== 200) return false;
+      const meta = await metaRes.json();
+      if (!/^[0-9a-f]{40}$/i.test(typeof meta?.sha === "string" ? meta.sha : "")) return false;
+      const fileRes = await fetch(`${hubUrl}/datasets/${hfStateRepo}/resolve/${meta.sha}/state.enc`, {
+        headers: hubHeaders,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(fetchTimeoutMs)]),
+      });
+      if (fileRes.status !== 200) return false;
+      const bytes = Buffer.from(await fileRes.arrayBuffer());
+      const bundle = decryptStateBundle(bytes, stateEncryptionKey);
+      const files = Object.fromEntries(
+        Object.entries(bundle.files).map(([name, value]) => [name, Buffer.from(value, "base64")]),
+      );
+      if (snapshotDigest(files) !== expectedDigest) return false;
+      parentCommit = meta.sha;
+      lastSyncedDigest = expectedDigest;
+      lastSyncedAt = new Date().toISOString();
+      inSync = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function upload(signal) {
     inSync = false;
     const { digest, content } = await snapshot(root, lastSyncedDigest, stateEncryptionKey, signal);
@@ -460,18 +490,25 @@ export function createSupervisor(options = {}) {
       .map((line) => JSON.stringify(line))
       .join("\n");
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(fetchTimeoutMs)]);
-    const response = await fetch(`${repoUrl}/commit/main`, {
-      method: "POST",
-      headers: { ...hubHeaders, "Content-Type": "application/x-ndjson" },
-      body,
-      redirect: "error",
-      signal: requestSignal,
-    });
+    let response;
+    try {
+      response = await fetch(`${repoUrl}/commit/main`, {
+        method: "POST",
+        headers: { ...hubHeaders, "Content-Type": "application/x-ndjson" },
+        body,
+        redirect: "error",
+        signal: requestSignal,
+      });
+    } catch (error) {
+      if (!signal.aborted && (await verifyRemoteDigestMatches(digest, signal))) return true;
+      throw error;
+    }
     if (response.status !== 200) {
       const conflict = [409, 412].includes(response.status);
       if (conflict) void response.body?.cancel().catch(() => {});
       const message = conflict ? "" : await response.text();
       if (conflict || /parent\s*commit|commit conflict|a commit has happened since/i.test(message)) {
+        if (await verifyRemoteDigestMatches(digest, signal)) return true;
         canSyncRemote = false;
         inSync = false;
         console.warn("9Router state sync stopped after a Hub parent commit conflict.");

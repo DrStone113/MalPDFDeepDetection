@@ -213,6 +213,7 @@ def prepare_bundle(target_dir: Path) -> None:
         "onnx_engine.py",
         "onnx_taxonomy.py",
         "requirements.txt",
+        "packages.txt",
     ]
     for fname in prod_root_files:
         src_file = PROD_DIR / fname
