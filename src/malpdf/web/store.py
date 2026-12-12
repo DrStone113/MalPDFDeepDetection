@@ -131,17 +131,26 @@ class ScanJobStore:
             total -= _job_bytes(self._jobs[job_id])
             del self._jobs[job_id]
 
-    def create_job(self, raw_bytes: bytes, file_name: str, batch_id: str | None = None) -> ScanJob:
+    def create_job(
+        self,
+        raw_bytes: bytes,
+        file_name: str,
+        batch_id: str | None = None,
+        *,
+        sha256: str | None = None,
+    ) -> ScanJob:
         with self._lock:
             scan_id = f"job-{uuid.uuid4().hex[:12]}"
-            sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            digest = (
+                sha256 if (isinstance(sha256, str) and len(sha256) == 64) else hashlib.sha256(raw_bytes).hexdigest()
+            )
             created_at = datetime.now(timezone.utc).isoformat()
             job = ScanJob(
                 scan_id=scan_id,
                 file_name=file_name,
                 raw_bytes=raw_bytes,
                 file_size_bytes=len(raw_bytes),
-                sha256=sha256,
+                sha256=digest,
                 created_at=created_at,
                 status="PENDING",
                 batch_id=batch_id,
@@ -155,7 +164,7 @@ class ScanJobStore:
                     del self._jobs[evict_id]
             self._jobs[scan_id] = job
             self._enforce_memory_budget(reserve_id=scan_id)
-            self.record_audit("JOB_CREATED", {"scan_id": scan_id, "file_name": file_name, "sha256": sha256})
+            self.record_audit("JOB_CREATED", {"scan_id": scan_id, "file_name": file_name, "sha256": digest})
             return job
 
     def get_job(self, scan_id: str) -> ScanJob | None:

@@ -153,6 +153,7 @@ function hydrateInitialMorphIcons() {
     "btn-toggle-analyzers-icon",
     "cdr-disarm-icon",
     "mail-active-job-icon",
+    "queue-more-pdf-icon",
   ]) {
     const el = document.getElementById(id);
     if (el) setIcon(el, el.dataset.icon || "info", { animate: false });
@@ -273,8 +274,12 @@ function syncVisualDiffLocale() {
 function syncLiveOverlayLocale() {
   const state = appState.liveOverlayState;
   const step1Label = document.getElementById("scan-step-1-label");
+  const step2Label = document.getElementById("scan-step-2-label");
+  const addMoreBtn = document.getElementById("btn-queue-more-pdf");
+  if (addMoreBtn) addMoreBtn.title = t("btn_queue_more_pdf_aria");
   if (!state) {
     if (step1Label) step1Label.textContent = t("scan_step_1_upload");
+    if (step2Label) step2Label.textContent = t("scan_step_2");
     const mailBtn = document.getElementById("btn-inspect-active-job-mail");
     const mailText = document.getElementById("mail-active-job-text");
     if (mailText) {
@@ -289,7 +294,89 @@ function syncLiveOverlayLocale() {
   const phaseBadge = document.getElementById("scan-phase-badge");
   const text = document.getElementById("scan-spinner-text");
   const subtext = document.getElementById("scan-spinner-subtext");
+  const sizeText = document.getElementById("scan-file-size");
   const en = isEn();
+  if (state.mode === "parallel") {
+    const bothActive = state.uploadingCount > 0 && state.scanningCount > 0;
+    if (phaseBadge) {
+      if (bothActive) {
+        phaseBadge.className =
+          "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-primary-container border border-blue-200";
+        phaseBadge.replaceChildren(
+          iconNode("bolt", "text-[14px]"),
+          dom("span", {}, t("scan_phase_parallel_both", { done: state.settledCount, total: state.totalCount })),
+        );
+      } else if (state.uploadingCount > 0) {
+        phaseBadge.className =
+          "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200";
+        phaseBadge.replaceChildren(
+          iconNode("cloud_upload", "text-[14px]"),
+          dom("span", {}, t("scan_phase_parallel_upload", { up: state.uploadingCount })),
+        );
+      } else {
+        phaseBadge.className =
+          "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-primary-container border border-blue-200";
+        phaseBadge.replaceChildren(
+          iconNode("document_scanner", "text-[14px]"),
+          dom("span", {}, t("scan_phase_parallel_scan", { done: state.settledCount, total: state.totalCount })),
+        );
+      }
+    }
+    if (sizeText) {
+      sizeText.textContent = en
+        ? `${state.settledCount}/${state.totalCount} files`
+        : `${state.settledCount}/${state.totalCount} tệp`;
+    }
+    if (text) {
+      if (bothActive && state.primaryUploadName && state.primaryScanName) {
+        text.textContent = en
+          ? `Uploading "${state.primaryUploadName}" • Scanning "${state.primaryScanName}"`
+          : `Đang tải "${state.primaryUploadName}" • Đang quét "${state.primaryScanName}"`;
+      } else if (state.uploadingCount > 0) {
+        text.textContent = en
+          ? `Uploading ${state.uploadingCount} PDFs in parallel (${state.settledCount}/${state.totalCount} done)...`
+          : `Đang tải song song ${state.uploadingCount} tệp PDF (${state.settledCount}/${state.totalCount} xong)...`;
+      } else {
+        text.textContent = en
+          ? `Scanning ${state.scanningCount} PDFs in parallel (${state.settledCount}/${state.totalCount} done)...`
+          : `Đang quét song song ${state.scanningCount} tệp PDF (${state.settledCount}/${state.totalCount} xong)...`;
+      }
+    }
+    if (subtext) {
+      const ratePart = formatTransferRate(state.totalBps || 0);
+      const parts = en
+        ? [
+            state.uploadingCount > 0 ? `Upload: ${state.uploadingCount}${ratePart ? ` (${ratePart})` : ""}` : "",
+            state.scanningCount > 0 ? `Scan: ${state.scanningCount}` : "",
+            state.queuedCount > 0 ? `Queued: ${state.queuedCount}` : "",
+            state.settledCount > 0 ? `Done: ${state.settledCount}/${state.totalCount}` : "",
+          ]
+        : [
+            state.uploadingCount > 0 ? `Tải: ${state.uploadingCount}${ratePart ? ` (${ratePart})` : ""}` : "",
+            state.scanningCount > 0 ? `Quét: ${state.scanningCount}` : "",
+            state.queuedCount > 0 ? `Chờ: ${state.queuedCount}` : "",
+            state.settledCount > 0 ? `Xong: ${state.settledCount}/${state.totalCount}` : "",
+          ];
+      subtext.textContent = parts.filter(Boolean).join(" • ");
+    }
+    if (step1Label) {
+      step1Label.textContent =
+        state.uploadedCount >= state.totalCount
+          ? en
+            ? `1. Uploaded ${state.totalCount}/${state.totalCount}`
+            : `1. Đã tải ${state.totalCount}/${state.totalCount} tệp`
+          : en
+            ? `1. Uploading (${state.uploadedCount}/${state.totalCount})`
+            : `1. Tải lên (${state.uploadedCount}/${state.totalCount})`;
+    }
+    if (step2Label) {
+      step2Label.textContent = en
+        ? `2. Parallel scan (${state.settledCount}/${state.totalCount})`
+        : `2. Quét song song (${state.settledCount}/${state.totalCount})`;
+    }
+    return;
+  }
+  if (step2Label) step2Label.textContent = t("scan_step_2");
   if (state.phase === "scanning") {
     if (phaseBadge) {
       phaseBadge.className =
@@ -675,27 +762,629 @@ async function quickSwitchAndDisarm(event) {
   await executeLiveCDR();
 }
 
+const MAX_CONCURRENT_UPLOADS = 2;
+const MAX_IN_FLIGHT_SCANS = 4;
+const MAX_PRECOMPRESS_AHEAD = 2;
+
+let _pipelineElapsedTimer = null;
+let _pipelineQueueRefreshTimer = null;
+
+function isTaskActive(task) {
+  return (
+    task.phase === "queued" || task.phase === "preparing" || task.phase === "uploading" || task.phase === "scanning"
+  );
+}
+
+function hasActivePipelineTasks() {
+  return appState.pipelineTasks.some(isTaskActive);
+}
+
+function scheduleVerticalQueueRefresh(immediate = false) {
+  if (immediate) {
+    if (_pipelineQueueRefreshTimer) {
+      clearTimeout(_pipelineQueueRefreshTimer);
+      _pipelineQueueRefreshTimer = null;
+    }
+    renderVerticalQueue(appState.lastJobsList || []);
+    return;
+  }
+  if (_pipelineQueueRefreshTimer) return;
+  _pipelineQueueRefreshTimer = setTimeout(() => {
+    _pipelineQueueRefreshTimer = null;
+    renderVerticalQueue(appState.lastJobsList || []);
+  }, 120);
+}
+
+function setDualStepState(step1Mode, step2Mode) {
+  const configs = [
+    [document.getElementById("scan-step-1"), step1Mode],
+    [document.getElementById("scan-step-2"), step2Mode],
+  ];
+  for (const [el, mode] of configs) {
+    if (!el) continue;
+    const icon = el.querySelector(".material-symbols-outlined");
+    if (mode === "done") {
+      el.className = "flex items-center gap-1.5 text-tertiary font-semibold transition-colors";
+      el.dataset.stepState = "done";
+      if (icon) {
+        setIcon(icon, "check_circle");
+        icon.classList.remove("animate-spin");
+      }
+    } else if (mode === "active") {
+      el.className = "flex items-center gap-1.5 text-primary-container font-semibold transition-colors";
+      el.dataset.stepState = "active";
+      if (icon) {
+        setIcon(icon, "progress_activity");
+        icon.classList.add("animate-spin");
+      }
+    } else {
+      el.className = "flex items-center gap-1.5 text-outline transition-colors";
+      el.dataset.stepState = "idle";
+      if (icon) {
+        setIcon(icon, "radio_button_unchecked");
+        icon.classList.remove("animate-spin");
+      }
+    }
+  }
+}
+
+function stopPipelineOverlayIfIdle() {
+  if (hasActivePipelineTasks()) return false;
+  if (_pipelineElapsedTimer) {
+    clearInterval(_pipelineElapsedTimer);
+    _pipelineElapsedTimer = null;
+  }
+  const tasks = appState.pipelineTasks;
+  const completedCount = tasks.filter((item) => item.phase === "done").length;
+  const failedCount = tasks.filter((item) => item.phase === "failed").length;
+  const wasMulti = appState.pipelineWaveMulti && tasks.length > 1;
+  appState.pipelineTasks = [];
+  appState.pipelineWaveMulti = false;
+  appState.pipelineWaveRenderedFirst = false;
+  appState.pipelineUserSelectedDuringWave = false;
+  appState.activeScanXhr = null;
+  appState.liveOverlayState = null;
+
+  const dropzone = document.getElementById("dropzone");
+  const idleBox = document.getElementById("dropzone-idle");
+  const overlay = document.getElementById("scanning-overlay");
+  const scanStage = document.getElementById("doc-scan-stage");
+  const uploadBadge = document.getElementById("doc-upload-badge");
+  const laser = document.getElementById("scan-laser-line");
+  const step1Label = document.getElementById("scan-step-1-label");
+  const step2Label = document.getElementById("scan-step-2-label");
+
+  if (dropzone) delete dropzone.dataset.scanning;
+  if (scanStage) scanStage.dataset.phase = "idle";
+  if (uploadBadge) {
+    uploadBadge.classList.add("hidden");
+    uploadBadge.classList.remove("flex");
+  }
+  if (laser) laser.classList.add("hidden");
+  const restoreUploadFocus = overlay?.contains(document.activeElement);
+  if (overlay) overlay.classList.add("hidden");
+  if (idleBox) idleBox.classList.remove("hidden");
+  if (restoreUploadFocus) document.getElementById("btn-select-pdf")?.focus({ preventScroll: true });
+  if (step1Label) step1Label.textContent = t("scan_step_1_upload");
+  if (step2Label) step2Label.textContent = t("scan_step_2");
+  syncWorkbenchState({ scanning: false });
+  if (wasMulti && completedCount > 0) {
+    const en = isEn();
+    const summary =
+      failedCount > 0
+        ? en
+          ? `Parallel scan finished: ${completedCount} succeeded, ${failedCount} failed.`
+          : `Quét song song hoàn tất: ${completedCount} thành công, ${failedCount} lỗi.`
+        : en
+          ? `Completed parallel upload & scan of ${completedCount} PDF files.`
+          : `Đã hoàn tất tải lên và quét song song ${completedCount} tệp PDF.`;
+    showToast(summary, failedCount > 0 ? "warning" : "success", 3800);
+  }
+  scheduleVerticalQueueRefresh(true);
+  return true;
+}
+
+function syncPipelineOverlayUI() {
+  if (!hasActivePipelineTasks()) {
+    stopPipelineOverlayIfIdle();
+    return;
+  }
+  const dropzone = document.getElementById("dropzone");
+  const idleBox = document.getElementById("dropzone-idle");
+  const overlay = document.getElementById("scanning-overlay");
+  const scanStage = document.getElementById("doc-scan-stage");
+  const uploadBadge = document.getElementById("doc-upload-badge");
+  const laser = document.getElementById("scan-laser-line");
+  const sizeText = document.getElementById("scan-file-size");
+  const progressTrack = document.getElementById("scan-progress-track");
+  const progressBar = document.getElementById("scan-progress-bar");
+  const progressPct = document.getElementById("scan-progress-pct");
+
+  if (dropzone) dropzone.dataset.scanning = "1";
+  const wasOverlayHidden = overlay?.classList.contains("hidden");
+  const moveFocusToCancel = wasOverlayHidden && idleBox?.contains(document.activeElement);
+  if (idleBox) idleBox.classList.add("hidden");
+  if (overlay) overlay.classList.remove("hidden");
+  if (moveFocusToCancel) document.getElementById("btn-cancel-scan")?.focus({ preventScroll: true });
+
+  const tasks = appState.pipelineTasks.filter((item) => item.phase !== "cancelled");
+  if (!appState.pipelineWaveMulti && tasks.length === 1) {
+    const task = tasks[0];
+    if (task.phase === "scanning") {
+      if (scanStage) scanStage.dataset.phase = "scanning";
+      if (uploadBadge) {
+        uploadBadge.classList.add("hidden");
+        uploadBadge.classList.remove("flex");
+      }
+      if (laser) laser.classList.remove("hidden");
+      if (sizeText) sizeText.textContent = formatBytesVi(task.transferBytes ?? task.fileSize);
+      if (progressTrack) progressTrack.setAttribute("aria-valuenow", "100");
+      if (progressBar) {
+        progressBar.className = "h-2 bg-primary-container shimmer-bar rounded-full transition-all duration-200";
+        progressBar.style.width = "100%";
+      }
+      const elapsedS = task.scanStartedAt > 0 ? Math.max(0, (performance.now() - task.scanStartedAt) / 1000) : 0;
+      if (progressPct) {
+        progressPct.className = "text-xs font-mono font-bold text-primary-container num w-12 text-right shrink-0";
+        progressPct.textContent = `${elapsedS.toFixed(1)}s`;
+      }
+      appState.liveOverlayState = {
+        mode: "single",
+        phase: "scanning",
+        fileName: task.fileName,
+        fileSize: task.fileSize,
+        transferBytes: task.transferBytes ?? task.fileSize,
+        uploadSec: task.uploadSec,
+      };
+      syncLiveOverlayLocale();
+      setDualStepState("done", "active");
+      if (!_pipelineElapsedTimer) {
+        _pipelineElapsedTimer = setInterval(() => {
+          if (!hasActivePipelineTasks() || appState.pipelineWaveMulti) return;
+          const active = appState.pipelineTasks.find((item) => item.phase === "scanning");
+          if (!active) return;
+          const secs = active.scanStartedAt > 0 ? Math.max(0, (performance.now() - active.scanStartedAt) / 1000) : 0;
+          const pctEl = document.getElementById("scan-progress-pct");
+          if (pctEl) pctEl.textContent = `${secs.toFixed(1)}s`;
+        }, 200);
+      }
+    } else {
+      if (_pipelineElapsedTimer) {
+        clearInterval(_pipelineElapsedTimer);
+        _pipelineElapsedTimer = null;
+      }
+      const uiPhase = task.phase === "preparing" ? "preparing" : "uploading";
+      if (scanStage) scanStage.dataset.phase = "uploading";
+      if (uploadBadge) {
+        uploadBadge.classList.remove("hidden");
+        uploadBadge.classList.add("flex");
+      }
+      if (laser) laser.classList.add("hidden");
+      if (sizeText) sizeText.textContent = formatBytesVi(task.transferBytes ?? task.fileSize);
+      if (progressTrack) progressTrack.setAttribute("aria-valuenow", String(task.pct));
+      if (progressBar) {
+        progressBar.className = "h-2 bg-sky-500 rounded-full transition-all duration-150";
+        progressBar.style.width = `${task.pct}%`;
+      }
+      if (progressPct) {
+        progressPct.className = "text-xs font-mono font-bold text-sky-700 num w-12 text-right shrink-0";
+        progressPct.textContent = `${task.pct}%`;
+      }
+      appState.liveOverlayState = {
+        mode: "single",
+        phase: uiPhase,
+        fileName: task.fileName,
+        fileSize: task.fileSize,
+        transferBytes: task.transferBytes ?? task.fileSize,
+        loaded: task.loaded,
+        total: task.total,
+        pct: task.pct,
+        bps: task.bps,
+        mbps: task.bps / (1024 * 1024),
+        etaSec: task.etaSec,
+        uploadSec: task.uploadSec,
+      };
+      syncLiveOverlayLocale();
+      setDualStepState("active", "idle");
+    }
+    return;
+  }
+
+  if (_pipelineElapsedTimer) {
+    clearInterval(_pipelineElapsedTimer);
+    _pipelineElapsedTimer = null;
+  }
+  const uploadingTasks = tasks.filter((item) => item.phase === "preparing" || item.phase === "uploading");
+  const scanningTasks = tasks.filter((item) => item.phase === "scanning");
+  const queuedTasks = tasks.filter((item) => item.phase === "queued");
+  const settledTasks = tasks.filter((item) => item.phase === "done" || item.phase === "failed");
+  const totalCount = tasks.length;
+  const uploadedCount = scanningTasks.length + settledTasks.length;
+  const totalBps = uploadingTasks.reduce((acc, item) => acc + (Number.isFinite(item.bps) ? item.bps : 0), 0);
+
+  let weightedUnits = 0;
+  for (const item of tasks) {
+    if (item.phase === "done" || item.phase === "failed") weightedUnits += 1;
+    else if (item.phase === "scanning") weightedUnits += 0.65;
+    else if (item.phase === "uploading") weightedUnits += 0.5 * Math.max(0, Math.min(1, (item.pct || 0) / 100));
+    else if (item.phase === "preparing") weightedUnits += 0.05;
+  }
+  const compositePct = totalCount > 0 ? Math.min(99, Math.round((weightedUnits / totalCount) * 100)) : 0;
+  const anyScanning = scanningTasks.length > 0;
+  if (scanStage) scanStage.dataset.phase = anyScanning ? "scanning" : "uploading";
+  if (uploadBadge) {
+    uploadBadge.classList.toggle("hidden", anyScanning);
+    uploadBadge.classList.toggle("flex", !anyScanning);
+  }
+  if (laser) laser.classList.toggle("hidden", !anyScanning);
+  if (progressTrack) progressTrack.setAttribute("aria-valuenow", String(compositePct));
+  if (progressBar) {
+    progressBar.className = anyScanning
+      ? "h-2 bg-primary-container shimmer-bar rounded-full transition-all duration-200"
+      : "h-2 bg-sky-500 rounded-full transition-all duration-150";
+    progressBar.style.width = `${compositePct}%`;
+  }
+  if (progressPct) {
+    progressPct.className = anyScanning
+      ? "text-xs font-mono font-bold text-primary-container num w-12 text-right shrink-0"
+      : "text-xs font-mono font-bold text-sky-700 num w-12 text-right shrink-0";
+    progressPct.textContent = `${compositePct}%`;
+  }
+  appState.liveOverlayState = {
+    mode: "parallel",
+    totalCount,
+    uploadingCount: uploadingTasks.length,
+    scanningCount: scanningTasks.length,
+    queuedCount: queuedTasks.length,
+    settledCount: settledTasks.length,
+    uploadedCount,
+    totalBps,
+    primaryUploadName: uploadingTasks[0]?.fileName || "",
+    primaryScanName: scanningTasks[0]?.fileName || "",
+  };
+  syncLiveOverlayLocale();
+  const step1Mode = uploadingTasks.length > 0 || queuedTasks.length > 0 ? "active" : "done";
+  const step2Mode = scanningTasks.length > 0 ? "active" : settledTasks.length > 0 ? "done" : "idle";
+  setDualStepState(step1Mode, step2Mode);
+}
+
+function startPipelineTask(task) {
+  const file = task.file;
+  const xhr = new XMLHttpRequest();
+  task.xhr = xhr;
+  if (!appState.pipelineWaveMulti) appState.activeScanXhr = xhr;
+
+  const enterTaskScanPhase = () => {
+    if (task.phase === "scanning" || task.phase === "done" || task.phase === "failed" || task.phase === "cancelled") {
+      return;
+    }
+    task.phase = "scanning";
+    task.pct = 100;
+    task.bps = 0;
+    task.etaSec = 0;
+    task.scanStartedAt = performance.now();
+    task.uploadSec = task.uploadStartedAt > 0 ? Math.max(0, (task.scanStartedAt - task.uploadStartedAt) / 1000) : 0;
+    syncPipelineOverlayUI();
+    scheduleVerticalQueueRefresh(true);
+    pumpScanPipeline();
+  };
+
+  xhr.open("POST", "/api/scan", true);
+  xhr.upload.onprogress = (e) => {
+    if (task.phase !== "uploading") return;
+    if (e.lengthComputable && e.total > 0) {
+      const pct = Math.min(99, Math.round((e.loaded / e.total) * 100));
+      const elapsedSec = Math.max(0.05, (performance.now() - task.uploadStartedAt) / 1000);
+      const bps = e.loaded > 0 ? e.loaded / elapsedSec : 0;
+      const remainBytes = Math.max(0, e.total - e.loaded);
+      const etaSec = bps >= 1 && remainBytes > 0 ? remainBytes / bps : 0;
+      task.loaded = e.loaded;
+      task.total = e.total;
+      task.pct = pct;
+      task.bps = bps;
+      task.etaSec = etaSec;
+      syncPipelineOverlayUI();
+      scheduleVerticalQueueRefresh(false);
+    }
+  };
+  xhr.upload.onload = () => {
+    enterTaskScanPhase();
+  };
+  xhr.onload = () => {
+    task.xhr = null;
+    if (appState.activeScanXhr === xhr) appState.activeScanXhr = null;
+    if (task.cancelledByUser || task.phase === "cancelled") {
+      task.resolve(null);
+      syncPipelineOverlayUI();
+      pumpScanPipeline();
+      return;
+    }
+    let payload = null;
+    try {
+      payload = JSON.parse(xhr.responseText || "{}");
+    } catch {}
+    if (xhr.status >= 200 && xhr.status < 300 && payload) {
+      task.phase = "done";
+      task.scanId = payload.scan_id || null;
+      task.result = payload;
+      const isSingleMode = !appState.pipelineWaveMulti;
+      const shouldFocus =
+        isSingleMode ||
+        task.forceFocusOnComplete ||
+        (!appState.pipelineWaveRenderedFirst && !appState.pipelineUserSelectedDuringWave);
+      if (shouldFocus) {
+        appState.pipelineWaveRenderedFirst = true;
+        const assessment = renderScanResult(payload);
+        showToast(`${payload.file_name} · ${assessment.title}`, assessment.tone === "clear" ? "success" : "warning");
+      } else {
+        const assessment = scanAssessment(payload);
+        if (assessment.tone === "danger") {
+          showToast(`${payload.file_name} · ${assessment.title}`, "warning");
+        }
+        fetchScanHistory();
+      }
+      task.resolve(task.scanId);
+      scheduleVerticalQueueRefresh(true);
+      pumpScanPipeline();
+      syncPipelineOverlayUI();
+      return;
+    }
+    const detail = payload && typeof payload.detail === "string" ? payload.detail : "";
+    const msg = _formatScanErrorVi(xhr.status, detail);
+    task.phase = "failed";
+    task.errorMsg = msg;
+    showToast(
+      (isEn() ? `Could not scan "${file.name}": ` : `Không thể kiểm tra "${file.name}": `) + msg,
+      "error",
+      5000,
+    );
+    task.resolve(null);
+    scheduleVerticalQueueRefresh(true);
+    pumpScanPipeline();
+    syncPipelineOverlayUI();
+  };
+  xhr.onerror = () => {
+    task.xhr = null;
+    if (appState.activeScanXhr === xhr) appState.activeScanXhr = null;
+    if (task.cancelledByUser || task.phase === "cancelled") {
+      task.resolve(null);
+      syncPipelineOverlayUI();
+      pumpScanPipeline();
+      return;
+    }
+    const msg = isEn()
+      ? "Network connection was interrupted while uploading the file."
+      : "Kết nối mạng bị gián đoạn khi tải tệp lên máy chủ.";
+    task.phase = "failed";
+    task.errorMsg = msg;
+    showToast(
+      (isEn() ? `Could not scan "${file.name}": ` : `Không thể kiểm tra "${file.name}": `) + msg,
+      "error",
+      5000,
+    );
+    task.resolve(null);
+    scheduleVerticalQueueRefresh(true);
+    pumpScanPipeline();
+    syncPipelineOverlayUI();
+  };
+  xhr.onabort = () => {
+    task.xhr = null;
+    if (appState.activeScanXhr === xhr) appState.activeScanXhr = null;
+    task.phase = "cancelled";
+    task.resolve(null);
+    if (!task.silentCancel) {
+      showToast(isEn() ? `Cancelled "${file.name}".` : `Đã hủy tải lên và quét "${file.name}".`, "info", 2400);
+    }
+    scheduleVerticalQueueRefresh(true);
+    pumpScanPipeline();
+    syncPipelineOverlayUI();
+  };
+
+  const send = (body) => {
+    task.prepAbort = null;
+    xhr._uploadPreparation = null;
+    if (task.cancelledByUser || task.phase === "cancelled") {
+      xhr.onabort();
+      return;
+    }
+    task.phase = "uploading";
+    task.transferBytes = Number.isFinite(body?.size) && body.size >= 0 ? body.size : file.size;
+    if (body !== file) xhr.setRequestHeader("X-MalPDF-Upload-Encoding", "gzip");
+    syncPipelineOverlayUI();
+    scheduleVerticalQueueRefresh(true);
+    const formData = new FormData();
+    formData.append("file", body, file.name);
+    task.uploadStartedAt = performance.now();
+    xhr.send(formData);
+  };
+
+  const canGzip = appState.gzipScanUpload && typeof CompressionStream === "function" && file.size >= 2 * 1024 * 1024;
+  if (task.prepPromise) {
+    task.phase = "preparing";
+    xhr._uploadPreparation = task.prepAbort;
+    syncPipelineOverlayUI();
+    task.prepPromise.then(send).catch(() => send(file));
+  } else if (canGzip) {
+    const preparation = new AbortController();
+    task.prepAbort = preparation;
+    xhr._uploadPreparation = preparation;
+    task.phase = "preparing";
+    syncPipelineOverlayUI();
+    compressScanUpload(file, preparation.signal)
+      .catch(() => file)
+      .then(send);
+  } else {
+    send(file);
+  }
+}
+
+function pumpScanPipeline() {
+  const canPrecompress = appState.gzipScanUpload && typeof CompressionStream === "function";
+  if (canPrecompress) {
+    let precompressing = appState.pipelineTasks.filter(
+      (item) => item.phase === "queued" && item.prepPromise !== null,
+    ).length;
+    for (const item of appState.pipelineTasks) {
+      if (precompressing >= MAX_PRECOMPRESS_AHEAD) break;
+      if (item.phase === "queued" && item.prepPromise === null && item.file.size >= 2 * 1024 * 1024) {
+        item.prepAbort = new AbortController();
+        item.prepPromise = compressScanUpload(item.file, item.prepAbort.signal).catch(() => item.file);
+        precompressing += 1;
+      }
+    }
+  }
+
+  let uploadingNow = appState.pipelineTasks.filter(
+    (item) => item.phase === "preparing" || item.phase === "uploading",
+  ).length;
+  let inFlightNow = uploadingNow + appState.pipelineTasks.filter((item) => item.phase === "scanning").length;
+
+  for (const item of appState.pipelineTasks) {
+    if (uploadingNow >= MAX_CONCURRENT_UPLOADS || inFlightNow >= MAX_IN_FLIGHT_SCANS) break;
+    if (item.phase !== "queued") continue;
+    uploadingNow += 1;
+    inFlightNow += 1;
+    startPipelineTask(item);
+  }
+}
+
+function enqueueScanFiles(files, { forceFocusOnComplete = false } = {}) {
+  const validFiles = [];
+  const results = [];
+  for (const file of files) {
+    if (!file) {
+      results.push(Promise.resolve(null));
+      continue;
+    }
+    if (appState.maxUploadBytes !== null && file.size > appState.maxUploadBytes) {
+      showToast(
+        isEn()
+          ? `File "${file.name}" (${formatBytesVi(file.size)}) exceeds upload limit (${formatBytesVi(appState.maxUploadBytes)}).`
+          : `Tệp "${file.name}" (${formatBytesVi(file.size)}) vượt quá giới hạn tải lên (${formatBytesVi(appState.maxUploadBytes)}).`,
+        "error",
+        5000,
+      );
+      results.push(Promise.resolve(null));
+      continue;
+    }
+    validFiles.push({ file, slotIdx: results.length });
+    results.push(null);
+  }
+  if (validFiles.length === 0) return results;
+
+  const wasIdle = !hasActivePipelineTasks();
+  if (wasIdle) {
+    appState.pipelineTasks = [];
+    appState.pipelineWaveMulti = validFiles.length > 1;
+    appState.pipelineWaveRenderedFirst = false;
+    appState.pipelineUserSelectedDuringWave = false;
+    ++appState.activeScanToken;
+    cancelActiveChat();
+  } else {
+    appState.pipelineWaveMulti = true;
+  }
+
+  syncWorkbenchState({ scanning: true });
+  for (const { file, slotIdx } of validFiles) {
+    const { promise, resolve } = Promise.withResolvers();
+    const task = {
+      tempId: `pending-${++appState.pipelineSeq}`,
+      file,
+      fileName: file.name,
+      fileSize: file.size,
+      transferBytes: file.size,
+      phase: "queued",
+      loaded: null,
+      total: null,
+      pct: 0,
+      bps: 0,
+      etaSec: 0,
+      uploadStartedAt: 0,
+      uploadSec: 0,
+      scanStartedAt: 0,
+      xhr: null,
+      prepAbort: null,
+      prepPromise: null,
+      scanId: null,
+      result: null,
+      errorMsg: null,
+      cancelledByUser: false,
+      silentCancel: false,
+      forceFocusOnComplete,
+      promise,
+      resolve,
+    };
+    appState.pipelineTasks.push(task);
+    results[slotIdx] = promise;
+  }
+
+  syncPipelineOverlayUI();
+  scheduleVerticalQueueRefresh(true);
+  pumpScanPipeline();
+  return results;
+}
+
 async function handleFileList(fileList) {
   if (!fileList || fileList.length === 0) return;
   const files = Array.from(fileList);
-  for (const f of files) {
-    await handleFileSelect(f);
-  }
   const inputEl = document.getElementById("file-input");
   if (inputEl) inputEl.value = "";
+  const promises = enqueueScanFiles(files);
+  await Promise.all(promises);
 }
+
+function cancelPipelineTask(event, tempId) {
+  if (event) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
+  const task = appState.pipelineTasks.find((item) => item.tempId === tempId);
+  if (!task || !isTaskActive(task)) return;
+  task.cancelledByUser = true;
+  task.prepAbort?.abort();
+  if (task.xhr) {
+    task.xhr._cancelledByUser = true;
+    task.xhr._uploadPreparation?.abort();
+    task.xhr.abort();
+  } else {
+    task.phase = "cancelled";
+    task.resolve(null);
+    showToast(isEn() ? `Cancelled "${task.fileName}".` : `Đã hủy "${task.fileName}".`, "info", 2200);
+    scheduleVerticalQueueRefresh(true);
+    pumpScanPipeline();
+    syncPipelineOverlayUI();
+  }
+}
+
 function cancelActiveScan(event) {
   if (event) {
     event.stopPropagation();
     event.preventDefault();
   }
-  if (appState.activeScanXhr) {
-    const xhr = appState.activeScanXhr;
-    appState.activeScanXhr = null;
-    xhr._cancelledByUser = true;
-    xhr._uploadPreparation?.abort();
-    xhr.abort();
+  const active = appState.pipelineTasks.filter(isTaskActive);
+  if (active.length === 0) return;
+  const multiCancel = active.length > 1;
+  for (const task of active) {
+    task.cancelledByUser = true;
+    task.silentCancel = multiCancel;
+    task.prepAbort?.abort();
+    if (task.xhr) {
+      task.xhr._cancelledByUser = true;
+      task.xhr._uploadPreparation?.abort();
+      task.xhr.abort();
+    } else {
+      task.phase = "cancelled";
+      task.resolve(null);
+    }
   }
+  if (multiCancel) {
+    showToast(
+      isEn() ? `Cancelled ${active.length} queued/active uploads.` : `Đã hủy ${active.length} tệp đang tải và quét.`,
+      "info",
+    );
+  }
+  scheduleVerticalQueueRefresh(true);
+  syncPipelineOverlayUI();
 }
 
 async function compressScanUpload(file, signal) {
@@ -719,286 +1408,8 @@ async function compressScanUpload(file, signal) {
 
 async function handleFileSelect(file) {
   if (!file) return null;
-  if (appState.maxUploadBytes !== null && file.size > appState.maxUploadBytes) {
-    showToast(
-      isEn()
-        ? `File "${file.name}" (${formatBytesVi(file.size)}) exceeds upload limit (${formatBytesVi(appState.maxUploadBytes)}).`
-        : `Tệp "${file.name}" (${formatBytesVi(file.size)}) vượt quá giới hạn tải lên (${formatBytesVi(appState.maxUploadBytes)}).`,
-      "error",
-      5000,
-    );
-    return null;
-  }
-  if (appState.activeScanXhr) {
-    appState.activeScanXhr._superseded = true;
-    appState.activeScanXhr._uploadPreparation?.abort();
-    appState.activeScanXhr.abort();
-    appState.activeScanXhr = null;
-  }
-
-  const scanToken = ++appState.activeScanToken;
-  cancelActiveChat();
-  appState.currentScanResult = null;
-  appState.currentCDRAudit = null;
-  appState.selectedGraphNode = null;
-  graphModule?.clearGraphStage?.();
-  syncBrandShieldTone("caution");
-  syncWorkbenchState({ scanning: true });
-  resetCDRAfterCard(file.name);
-  clearVisualDiff();
-
-  const dropzone = document.getElementById("dropzone");
-  const idleBox = document.getElementById("dropzone-idle");
-  const overlay = document.getElementById("scanning-overlay");
-  const scanStage = document.getElementById("doc-scan-stage");
-  const uploadBadge = document.getElementById("doc-upload-badge");
-  const laser = document.getElementById("scan-laser-line");
-  const sizeText = document.getElementById("scan-file-size");
-  const progressTrack = document.getElementById("scan-progress-track");
-  const progressBar = document.getElementById("scan-progress-bar");
-  const progressPct = document.getElementById("scan-progress-pct");
-  const step1Label = document.getElementById("scan-step-1-label");
-  const steps = [document.getElementById("scan-step-1"), document.getElementById("scan-step-2")];
-
-  const setStepState = (activeIdx) => {
-    if (scanToken !== appState.activeScanToken) return;
-    steps.forEach((s, idx) => {
-      if (!s) return;
-      const icon = s.querySelector(".material-symbols-outlined");
-      if (idx < activeIdx) {
-        s.className = "flex items-center gap-1.5 text-tertiary font-semibold transition-colors";
-        if (icon) {
-          setIcon(icon, "check_circle");
-          icon.classList.remove("animate-spin");
-        }
-      } else if (idx === activeIdx) {
-        s.className = "flex items-center gap-1.5 text-primary-container font-semibold transition-colors";
-        if (icon) {
-          setIcon(icon, "progress_activity");
-          icon.classList.add("animate-spin");
-        }
-      } else {
-        s.className = "flex items-center gap-1.5 text-outline transition-colors";
-        if (icon) {
-          setIcon(icon, "radio_button_unchecked");
-          icon.classList.remove("animate-spin");
-        }
-      }
-    });
-  };
-
-  let elapsedInterval = null;
-  let currentPhase = "uploading";
-  let uploadStartedAt = 0;
-  let uploadSec = 0;
-  let scanStartedAt = 0;
-
-  if (dropzone) dropzone.dataset.scanning = "1";
-  const moveFocusToCancel = idleBox?.contains(document.activeElement);
-  if (idleBox) idleBox.classList.add("hidden");
-  if (overlay) overlay.classList.remove("hidden");
-  if (moveFocusToCancel) document.getElementById("btn-cancel-scan")?.focus({ preventScroll: true });
-  if (scanStage) scanStage.dataset.phase = "uploading";
-  if (uploadBadge) {
-    uploadBadge.classList.remove("hidden");
-    uploadBadge.classList.add("flex");
-  }
-  if (laser) laser.classList.add("hidden");
-  if (sizeText) sizeText.textContent = formatBytesVi(file.size);
-  if (progressTrack) progressTrack.setAttribute("aria-valuenow", "0");
-  if (progressBar) {
-    progressBar.className = "h-2 bg-sky-500 rounded-full transition-all duration-150";
-    progressBar.style.width = "0%";
-  }
-  if (progressPct) {
-    progressPct.className = "text-xs font-mono font-bold text-sky-700 num w-12 text-right shrink-0";
-    progressPct.textContent = "0%";
-  }
-  appState.liveOverlayState = {
-    phase: "uploading",
-    fileName: file.name,
-    fileSize: file.size,
-    transferBytes: file.size,
-    loaded: null,
-    total: null,
-    pct: 0,
-    bps: 0,
-    mbps: 0,
-    etaSec: 0,
-    uploadSec: 0,
-  };
-  syncLiveOverlayLocale();
-  setStepState(0);
-
-  const enterScanPhase = () => {
-    if (scanToken !== appState.activeScanToken || currentPhase === "scanning") return;
-    currentPhase = "scanning";
-    scanStartedAt = performance.now();
-    uploadSec = (scanStartedAt - uploadStartedAt) / 1000;
-    if (scanStage) scanStage.dataset.phase = "scanning";
-    if (uploadBadge) {
-      uploadBadge.classList.add("hidden");
-      uploadBadge.classList.remove("flex");
-    }
-    if (laser) laser.classList.remove("hidden");
-    if (progressTrack) progressTrack.setAttribute("aria-valuenow", "100");
-    if (progressBar) {
-      progressBar.className = "h-2 bg-primary-container shimmer-bar rounded-full transition-all duration-200";
-      progressBar.style.width = "100%";
-    }
-    if (progressPct) {
-      progressPct.className = "text-xs font-mono font-bold text-primary-container num w-12 text-right shrink-0";
-      progressPct.textContent = "0.0s";
-    }
-    appState.liveOverlayState = {
-      ...(appState.liveOverlayState || {}),
-      phase: "scanning",
-      fileName: file.name,
-      fileSize: file.size,
-      uploadSec,
-    };
-    syncLiveOverlayLocale();
-    setStepState(1);
-    elapsedInterval = setInterval(() => {
-      if (scanToken !== appState.activeScanToken) return;
-      const elapsedS = (performance.now() - scanStartedAt) / 1000;
-      if (progressPct) progressPct.textContent = `${elapsedS.toFixed(1)}s`;
-    }, 200);
-  };
-
-  const uploadAndScan = new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    appState.activeScanXhr = xhr;
-    xhr.open("POST", "/api/scan", true);
-    xhr.upload.onprogress = (e) => {
-      if (scanToken !== appState.activeScanToken || currentPhase !== "uploading") return;
-      if (e.lengthComputable && e.total > 0) {
-        const pct = Math.min(99, Math.round((e.loaded / e.total) * 100));
-        const elapsedSec = Math.max(0.05, (performance.now() - uploadStartedAt) / 1000);
-        const bps = e.loaded > 0 ? e.loaded / elapsedSec : 0;
-        const mbps = bps / (1024 * 1024);
-        const remainBytes = Math.max(0, e.total - e.loaded);
-        const etaSec = bps >= 1 && remainBytes > 0 ? remainBytes / bps : 0;
-        if (progressBar) progressBar.style.width = `${pct}%`;
-        if (progressTrack) progressTrack.setAttribute("aria-valuenow", String(pct));
-        if (progressPct) progressPct.textContent = `${pct}%`;
-        appState.liveOverlayState = {
-          ...(appState.liveOverlayState || {}),
-          phase: "uploading",
-          fileName: file.name,
-          fileSize: file.size,
-          loaded: e.loaded,
-          total: e.total,
-          pct,
-          bps,
-          mbps,
-          etaSec,
-        };
-        syncLiveOverlayLocale();
-      }
-    };
-    xhr.upload.onload = () => {
-      enterScanPhase();
-    };
-    xhr.onload = () => {
-      if (appState.activeScanXhr === xhr) appState.activeScanXhr = null;
-      let payload = null;
-      try {
-        payload = JSON.parse(xhr.responseText || "{}");
-      } catch {}
-      if (xhr.status >= 200 && xhr.status < 300 && payload) {
-        enterScanPhase();
-        resolve(payload);
-        return;
-      }
-      const detail = payload && typeof payload.detail === "string" ? payload.detail : "";
-      reject(new Error(_formatScanErrorVi(xhr.status, detail)));
-    };
-    xhr.onerror = () => {
-      if (appState.activeScanXhr === xhr) appState.activeScanXhr = null;
-      reject(
-        new Error(
-          isEn()
-            ? "Network connection was interrupted while uploading the file."
-            : "Kết nối mạng bị gián đoạn khi tải tệp lên máy chủ.",
-        ),
-      );
-    };
-    xhr.onabort = () => {
-      if (appState.activeScanXhr === xhr) appState.activeScanXhr = null;
-      const err = new Error("CANCELLED");
-      err._cancelled = Boolean(xhr._cancelledByUser);
-      err._superseded = Boolean(xhr._superseded);
-      reject(err);
-    };
-    const send = (body) => {
-      xhr._uploadPreparation = null;
-      if (xhr._cancelledByUser || xhr._superseded) {
-        xhr.onabort();
-        return;
-      }
-      if (body !== file) xhr.setRequestHeader("X-MalPDF-Upload-Encoding", "gzip");
-      if (sizeText && Number.isFinite(body?.size) && body.size >= 0) {
-        sizeText.textContent = formatBytesVi(body.size);
-      }
-      if (appState.liveOverlayState) {
-        appState.liveOverlayState.phase = "uploading";
-        appState.liveOverlayState.transferBytes = body.size;
-        syncLiveOverlayLocale();
-      }
-      const formData = new FormData();
-      formData.append("file", body, file.name);
-      uploadStartedAt = performance.now();
-      xhr.send(formData);
-    };
-    if (appState.gzipScanUpload && typeof CompressionStream === "function" && file.size >= 2 * 1024 * 1024) {
-      const preparation = new AbortController();
-      xhr._uploadPreparation = preparation;
-      if (appState.liveOverlayState) {
-        appState.liveOverlayState.phase = "preparing";
-        syncLiveOverlayLocale();
-      }
-      compressScanUpload(file, preparation.signal)
-        .catch(() => file)
-        .then(send)
-        .catch(reject);
-    } else {
-      send(file);
-    }
-  });
-
-  try {
-    const data = await uploadAndScan;
-    if (scanToken !== appState.activeScanToken) return null;
-    const assessment = renderScanResult(data);
-    showToast(`${data.file_name} · ${assessment.title}`, assessment.tone === "clear" ? "success" : "warning");
-    return data.scan_id;
-  } catch (err) {
-    if (err?._cancelled) {
-      showToast(isEn() ? "Upload and scan cancelled." : "Đã hủy tải lên và quét tệp.", "info");
-    } else if (scanToken === appState.activeScanToken && !err?._superseded) {
-      showToast((isEn() ? "Could not scan file: " : "Không thể kiểm tra tệp: ") + err.message, "error", 5000);
-    }
-    return null;
-  } finally {
-    if (elapsedInterval) clearInterval(elapsedInterval);
-    if (scanToken === appState.activeScanToken) {
-      appState.liveOverlayState = null;
-      if (dropzone) delete dropzone.dataset.scanning;
-      if (scanStage) scanStage.dataset.phase = "idle";
-      if (uploadBadge) {
-        uploadBadge.classList.add("hidden");
-        uploadBadge.classList.remove("flex");
-      }
-      if (laser) laser.classList.add("hidden");
-      const restoreUploadFocus = overlay?.contains(document.activeElement);
-      if (overlay) overlay.classList.add("hidden");
-      if (idleBox) idleBox.classList.remove("hidden");
-      if (restoreUploadFocus) document.getElementById("btn-select-pdf")?.focus({ preventScroll: true });
-      if (step1Label) step1Label.textContent = t("scan_step_1_upload");
-      syncWorkbenchState({ scanning: false });
-    }
-  }
+  const [promise] = enqueueScanFiles([file], { forceFocusOnComplete: true });
+  return promise;
 }
 
 let _analyzerBtnShowLabel = "Xem chi tiết nhóm kiểm tra";
@@ -1409,7 +1820,7 @@ function renderScanResult(data, cdrAudit = null, { relocalizeOnly = false } = {}
     else resetCDRAfterCard(data.file_name);
     if (appState.disarmingScans.has(data.scan_id)) setCDRPending(true);
   }
-  syncWorkbenchState({ scanning: false });
+  syncWorkbenchState({ scanning: hasActivePipelineTasks() });
 
   const topLat = document.getElementById("telemetry-latency");
   const topDot = document.getElementById("telemetry-dot");
@@ -1749,12 +2160,32 @@ async function deleteScanJob(event, scanId) {
 }
 
 function renderVerticalQueue(jobs) {
-  appState.lastJobsList = Array.isArray(jobs) ? jobs : [];
+  const serverJobs = Array.isArray(jobs) ? jobs : [];
+  appState.lastJobsList = serverJobs;
   const en = isEn();
   const vContainer = document.getElementById("scan-history-items-vertical");
   const badge = document.getElementById("queue-count-badge");
   if (!vContainer) return;
-  if (!jobs || jobs.length === 0) {
+
+  const knownScanIds = new Set(serverJobs.map((j) => j.scan_id).filter(Boolean));
+  const activeTasks = [];
+  const optimisticCompleted = [];
+  for (const task of appState.pipelineTasks) {
+    if (isTaskActive(task)) {
+      activeTasks.push(task);
+    } else if (task.phase === "done" && task.scanId && !knownScanIds.has(task.scanId) && task.result) {
+      knownScanIds.add(task.scanId);
+      optimisticCompleted.push({
+        ...task.result,
+        has_scan_result: true,
+        status: "SCANNED",
+      });
+    }
+  }
+  const displayJobs = [...optimisticCompleted, ...serverJobs];
+  const totalItems = activeTasks.length + displayJobs.length;
+
+  if (totalItems === 0) {
     vContainer.replaceChildren(
       dom(
         "div",
@@ -1765,10 +2196,73 @@ function renderVerticalQueue(jobs) {
     if (badge) badge.textContent = t("files_count", { n: 0 });
     return;
   }
-  if (badge) badge.textContent = t("files_count", { n: jobs.length });
-  vContainer.replaceChildren();
+  if (badge) badge.textContent = t("files_count", { n: totalItems });
 
-  jobs.slice(0, 20).forEach((j) => {
+  const rowNodes = [];
+  for (const task of activeTasks) {
+    const isUp = task.phase === "uploading" || task.phase === "preparing";
+    const isScan = task.phase === "scanning";
+    const pillText =
+      task.phase === "uploading"
+        ? t("queue_status_uploading", { pct: task.pct || 0 })
+        : task.phase === "preparing"
+          ? t("queue_status_preparing")
+          : task.phase === "scanning"
+            ? t("queue_status_scanning")
+            : t("queue_status_queued");
+    const iconWrapClass = isScan
+      ? "bg-blue-50 text-primary-container"
+      : isUp
+        ? "bg-sky-50 text-sky-700"
+        : "bg-slate-100 text-outline";
+    const iconCls = isUp || isScan ? "animate-spin" : "";
+    const iconName = isUp || isScan ? "progress_activity" : "schedule";
+    const pillClass = isScan
+      ? "bg-blue-50 text-primary-container border border-blue-200"
+      : isUp
+        ? "bg-sky-50 text-sky-700 border border-sky-200"
+        : "bg-slate-100 text-outline border border-slate-200";
+    rowNodes.push(
+      dom(
+        "div",
+        {
+          class:
+            "p-2.5 rounded-lg border border-blue-200/80 bg-white flex items-center justify-between gap-2 neu-raised-tile",
+          dataset: { pipelineTask: task.tempId, pipelinePhase: task.phase },
+        },
+        dom(
+          "div",
+          { class: "flex flex-1 items-center gap-2 min-w-0 text-left" },
+          iconNode(iconName, `w-6 h-6 rounded-md ${iconWrapClass} text-[14px] font-bold shrink-0 ${iconCls}`),
+          dom(
+            "span",
+            { class: "block min-w-0 flex-1" },
+            dom("span", { class: "block text-xs font-bold text-on-surface truncate" }, task.fileName || "document.pdf"),
+            dom(
+              "span",
+              { class: "block text-[10px] text-on-surface-variant truncate num" },
+              formatBytesVi(task.fileSize),
+            ),
+          ),
+          dom("span", { class: `px-2 py-0.5 rounded-md text-[10px] font-bold num shrink-0 ${pillClass}` }, pillText),
+        ),
+        dom(
+          "button",
+          {
+            type: "button",
+            title: t("cancel_from_queue"),
+            "aria-label": t("cancel_from_queue"),
+            class:
+              "w-5 h-5 rounded-md hover:bg-red-50 text-outline hover:text-error transition flex items-center justify-center shrink-0",
+            dataset: { cancelTask: task.tempId },
+          },
+          iconNode("close", "text-[13px]"),
+        ),
+      ),
+    );
+  }
+
+  displayJobs.slice(0, Math.max(0, 20 - rowNodes.length)).forEach((j) => {
     const hasResult =
       j.has_scan_result === true ||
       ((j.verdict === "BENIGN" || j.verdict === "MALICIOUS" || j.verdict === "UNAVAILABLE") &&
@@ -1895,8 +2389,9 @@ function renderVerticalQueue(jobs) {
       dom("span", { class: `px-2 py-0.5 rounded-md text-[10px] font-bold num shrink-0 ${pillClass}` }, pillText),
     );
     item.replaceChildren(open, remove);
-    vContainer.appendChild(item);
+    rowNodes.push(item);
   });
+  vContainer.replaceChildren(...rowNodes);
 }
 
 function renderXaiProofStrip(dossier) {
@@ -2815,7 +3310,7 @@ async function fetchScanHistory() {
 }
 
 async function loadScanJob(scanId) {
-  if (document.getElementById("dropzone")?.dataset.scanning) return;
+  if (hasActivePipelineTasks()) appState.pipelineUserSelectedDuringWave = true;
   const scanToken = ++appState.activeScanToken;
   try {
     const res = await fetch(`/api/scans/${scanId}?include_preview_images=false`, { cache: "no-store" });
@@ -3386,9 +3881,13 @@ function wireDashboardEvents() {
   const dropzone = byId("dropzone");
   const input = byId("file-input");
   const selectPdf = () => {
-    if (!dropzone.dataset.scanning) input.click();
+    input.click();
   };
   byId("btn-select-pdf").addEventListener("click", selectPdf);
+  byId("btn-queue-more-pdf")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    selectPdf();
+  });
   dropzone.addEventListener("click", (event) => {
     if (!event.target.closest("button, input")) selectPdf();
   });
@@ -3400,9 +3899,9 @@ function wireDashboardEvents() {
     dropzone.addEventListener(name, (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (name === "drop" && !dropzone.dataset.scanning) handleFileList(event.dataTransfer?.files);
+      if (name === "drop") handleFileList(event.dataTransfer?.files);
       const entering = name === "dragenter" || name === "dragover";
-      dropzone.classList.toggle("dropzone-dragover", entering && !dropzone.dataset.scanning);
+      dropzone.classList.toggle("dropzone-dragover", entering);
     });
   }
 
@@ -3434,12 +3933,13 @@ function wireDashboardEvents() {
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
-    const { switchTab: tab, copyTarget, scanJob, deleteScan, graphNode } = button.dataset;
+    const { switchTab: tab, copyTarget, scanJob, deleteScan, cancelTask, graphNode } = button.dataset;
     if (tab || graphNode) button.focus({ preventScroll: true });
     if (tab) switchTab(tab);
     if (copyTarget) copyText(copyTarget, button);
     if (scanJob) loadScanJob(scanJob);
     if (deleteScan) deleteScanJob(event, deleteScan);
+    if (cancelTask) cancelPipelineTask(event, cancelTask);
     if (graphNode) inspectAndAblateNode(graphNode);
   });
   document.addEventListener("visibilitychange", () => {

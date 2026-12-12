@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import datetime, timezone
 from email.mime.application import MIMEApplication
@@ -16,7 +17,7 @@ import threading
 import time
 from typing import Annotated, Any
 
-from fastapi import APIRouter, FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 import onnxruntime as ort
@@ -41,13 +42,17 @@ from malpdf.scanner.ai_explainer import (
     AIThreatExplainer,
     normalize_lang,
 )
+from malpdf.scanner.tier2_triage import resolve_tier2_provider_config
+from malpdf.scanner.visual_ocr import visual_ocr_available
 from malpdf.web.cloud_chat import cloud_answer_with_model, cloud_stream_response
 from malpdf.web.http import (
     omit_preview_images,
-    read_scan_upload,
+    parse_optional_bool_flag,
     register_dashboard_assets,
     render_dashboard_html_response,
     sanitized_pdf_response,
+    stream_batch_scan_request,
+    stream_scan_upload_request,
 )
 from malpdf.web.sessions import BrowserSessionRegistry, current_session, optional_session, session_route_class
 from malpdf.web.store import ScanJob
@@ -281,6 +286,11 @@ def health() -> dict[str, Any]:
         "gzip_scan_upload": True,
         "max_upload_mb": round(MAX_UPLOAD_BYTES / (1024 * 1024)),
         "router_sidecar": get_sidecar_health(),
+        "tier2_semantic_triage": {
+            "enabled": bool(getattr(scanner, "enable_tier2_triage", False)),
+            "ocr_available": visual_ocr_available(),
+            "router_ready": resolve_tier2_provider_config() is not None,
+        },
     }
 
 
@@ -344,22 +354,33 @@ def delete_scan(scan_id: str) -> dict[str, bool]:
     return {"deleted": True}
 
 
+_BATCH_SCAN_CONCURRENCY = 4
+
+
 @production_router.post("/api/scan")
 async def scan_uploaded_file(
-    file: UploadFile = File(...),
+    request: Request,
     upload_encoding: Annotated[str | None, Header(alias="X-MalPDF-Upload-Encoding")] = None,
-    password: Annotated[str | None, Form()] = None,
+    password: Annotated[str | None, Query()] = None,
+    tier2_triage: Annotated[bool | None, Query()] = None,
 ) -> dict[str, Any]:
-    content = await read_scan_upload(file, MAX_UPLOAD_BYTES, upload_encoding)
-    _validate_pdf_bytes(content)
-    filename = Path(file.filename or "uploaded_document.pdf").name
-    job = current_session().store.create_job(raw_bytes=content, file_name=filename)
+    parsed = await stream_scan_upload_request(request, MAX_UPLOAD_BYTES, upload_encoding)
+    effective_password = parsed.form_fields.get("password") if "password" in parsed.form_fields else password
+    effective_tier2 = (
+        parse_optional_bool_flag(parsed.form_fields.get("tier2_triage"))
+        if "tier2_triage" in parsed.form_fields
+        else tier2_triage
+    )
+    job = current_session().store.create_job(raw_bytes=parsed.content, file_name=parsed.filename, sha256=parsed.sha256)
     current_session().active_job_id = job.scan_id
     current_session().store.set_status(job.scan_id, "SCANNING")
+    scan_kw: dict[str, Any] = {"password": effective_password}
+    if effective_tier2 is not None:
+        scan_kw["tier2_triage"] = effective_tier2
     try:
-        scan_res = await run_in_threadpool(scanner.scan_bytes, content, filename, True, password=password)
+        scan_res = await run_in_threadpool(scanner.scan_bytes, parsed.content, parsed.filename, True, **scan_kw)
     except (ValueError, RuntimeError) as exc:
-        detail = str(exc).replace(password, "[redacted]") if password else str(exc)
+        detail = str(exc).replace(effective_password, "[redacted]") if effective_password else str(exc)
         current_session().store.set_status(job.scan_id, "FAILED", error=detail)
         raise HTTPException(status_code=422 if isinstance(exc, ValueError) else 503, detail=detail) from None
     current_session().store.attach_scan_result(job.scan_id, scan_res)
@@ -370,29 +391,60 @@ async def scan_uploaded_file(
 
 
 @production_router.post("/api/scan/batch")
-async def scan_batch_files(files: list[UploadFile] = File(...)) -> list[dict[str, Any]]:
-    results: list[dict[str, Any]] = []
+async def scan_batch_files(
+    request: Request,
+    upload_encoding: Annotated[str | None, Header(alias="X-MalPDF-Upload-Encoding")] = None,
+    tier2_triage: Annotated[bool | None, Query()] = None,
+) -> list[dict[str, Any]]:
+    session = current_session()
     batch_token = f"batch-{int(time.time())}"
-    for f in files:
-        job = None
-        content = await f.read()
-        try:
-            _validate_pdf_bytes(content)
-            filename = Path(f.filename or "uploaded_document.pdf").name
-            job = current_session().store.create_job(raw_bytes=content, file_name=filename, batch_id=batch_token)
-            current_session().active_job_id = job.scan_id
-            current_session().store.set_status(job.scan_id, "SCANNING")
-            scan_res = await run_in_threadpool(scanner.scan_bytes, content, filename, True)
-            current_session().store.attach_scan_result(job.scan_id, scan_res)
-            res_dict = scan_res.to_dict()
-            res_dict["scan_id"] = job.scan_id
-            res_dict["ai_threat_explanation"] = ai_explainer.explain_threat(res_dict)
-            results.append(res_dict)
-        except Exception as exc:
-            if job is not None:
-                current_session().store.set_status(job.scan_id, "FAILED", error=str(exc))
-            results.append({"file_name": f.filename, "error": str(exc), "status": "FAILED"})
-    return results
+    sem = asyncio.Semaphore(_BATCH_SCAN_CONCURRENCY)
+    scheduled: list[asyncio.Task[dict[str, Any]]] = []
+    scan_kw: dict[str, Any] = {"tier2_triage": tier2_triage} if tier2_triage is not None else {}
+
+    async def _failed_item(file_name: str, detail: str) -> dict[str, Any]:
+        return {"file_name": file_name, "error": detail, "status": "FAILED"}
+
+    async def _scan_one(job: ScanJob, content: bytes, filename: str) -> dict[str, Any]:
+        async with sem:
+            try:
+                scan_res = await run_in_threadpool(scanner.scan_bytes, content, filename, True, **scan_kw)
+                session.store.attach_scan_result(job.scan_id, scan_res)
+                res_dict = scan_res.to_dict()
+                res_dict["scan_id"] = job.scan_id
+                res_dict["ai_threat_explanation"] = ai_explainer.explain_threat(res_dict)
+                return res_dict
+            except Exception as exc:
+                session.store.set_status(job.scan_id, "FAILED", error=str(exc))
+                return {"file_name": filename, "scan_id": job.scan_id, "error": str(exc), "status": "FAILED"}
+
+    def _on_part_complete(
+        _part_idx: int,
+        filename: str,
+        content: bytes | None,
+        sha256_hex: str | None,
+        error: Exception | None,
+    ) -> None:
+        if error is not None or content is None:
+            detail = str(error.detail) if isinstance(error, HTTPException) else str(error or "empty_upload")
+            scheduled.append(asyncio.create_task(_failed_item(filename, detail)))
+            return
+        job = session.store.create_job(raw_bytes=content, file_name=filename, batch_id=batch_token, sha256=sha256_hex)
+        session.active_job_id = job.scan_id
+        session.store.set_status(job.scan_id, "SCANNING")
+        scheduled.append(asyncio.create_task(_scan_one(job, content, filename)))
+
+    try:
+        await stream_batch_scan_request(request, MAX_UPLOAD_BYTES, upload_encoding, _on_part_complete)
+    except Exception:
+        for task in scheduled:
+            task.cancel()
+        if scheduled:
+            await asyncio.gather(*scheduled, return_exceptions=True)
+        raise
+    if not scheduled:
+        return []
+    return list(await asyncio.gather(*scheduled))
 
 
 @production_router.post("/api/ai/chat", response_model=None)
@@ -543,7 +595,7 @@ def _execute_disarm_for_job(
             mode=mode,
             rescore_fn=(
                 lambda candidate: scanner.scan_bytes(
-                    candidate, file_name=f"cf_{filename}", explain=False, password=password
+                    candidate, file_name=f"cf_{filename}", explain=False, password=password, tier2_triage=False
                 ).to_dict()
             )
             if mode == "minimal_cut"

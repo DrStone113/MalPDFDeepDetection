@@ -28,6 +28,11 @@ export const appState = {
   lastQuarantineList: null,
   lastAblationResult: null,
   liveOverlayState: null,
+  pipelineTasks: [],
+  pipelineSeq: 0,
+  pipelineWaveMulti: false,
+  pipelineWaveRenderedFirst: false,
+  pipelineUserSelectedDuringWave: false,
 };
 
 const assetPaths = new Set([
@@ -417,6 +422,10 @@ export const _API_ERROR_VI = {
   empty_eml_upload: "Tệp email tải lên bị rỗng.",
   invalid_scan_upload_gzip: "Dữ liệu tệp nén tải lên bị hỏng hoặc không hợp lệ.",
   unsupported_scan_upload_encoding: "Định dạng mã hóa tải lên không được hỗ trợ.",
+  invalid_multipart_upload: "Dữ liệu biểu mẫu tải lên bị lỗi định dạng hoặc thiếu biên phân tách.",
+  missing_file_field: "Yêu cầu tải lên chưa đính kèm trường tệp PDF cần kiểm tra.",
+  form_field_too_large: "Trường biểu mẫu đi kèm vượt quá giới hạn dung lượng cho phép.",
+  too_many_batch_files: "Số lượng tệp tải lên cùng lúc vượt quá giới hạn 128 tệp mỗi lượt.",
   size_limit_exceeded: "Tệp vượt quá giới hạn dung lượng cho phép.",
   not_a_pdf_missing_header: "Tệp không có phần mở đầu PDF (%PDF-).",
   pdf_parse_failed: "Không đọc được cấu trúc PDF (tệp có thể bị hỏng hoặc đặt mật khẩu).",
@@ -462,6 +471,10 @@ export const _API_ERROR_EN = {
   empty_eml_upload: "Uploaded email file is empty.",
   invalid_scan_upload_gzip: "Compressed upload payload is corrupted or invalid.",
   unsupported_scan_upload_encoding: "Unsupported upload content encoding.",
+  invalid_multipart_upload: "Multipart upload payload is malformed or missing its boundary.",
+  missing_file_field: "Upload request is missing the required PDF file field.",
+  form_field_too_large: "Form field value exceeds the maximum allowed size.",
+  too_many_batch_files: "Batch upload exceeds the maximum limit of 128 files per request.",
   size_limit_exceeded: "File exceeds the maximum allowed upload size.",
   not_a_pdf_missing_header: "File does not contain a valid PDF header (%PDF-).",
   pdf_parse_failed: "Unable to parse PDF structure (file may be corrupted or password-protected).",

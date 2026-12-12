@@ -150,8 +150,12 @@
                       <span class="material-symbols-outlined text-[14px]" data-icon="cloud_upload" aria-hidden="true"></span>
                       <span id="scan-phase-badge-text" data-i18n="scan_phase_1_upload">Giai đoạn 1/2 • Đang tải tệp lên</span>
                     </span>
-                    <div class="flex items-center gap-2 shrink-0">
+                    <div class="flex items-center gap-1.5 shrink-0">
                       <span id="scan-file-size" class="text-xs font-mono text-outline num"></span>
+                      <button id="btn-queue-more-pdf" type="button" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-white hover:bg-slate-50 text-primary-container border border-blue-200 transition flex items-center gap-0.5" aria-label="Thêm tệp PDF để tải lên và quét song song" data-i18n-aria-label="btn_queue_more_pdf_aria" title="Thêm tệp PDF để tải lên và quét song song">
+                        <span id="queue-more-pdf-icon" class="material-symbols-outlined text-[13px]" data-icon="upload_file" aria-hidden="true"></span>
+                        <span data-i18n="btn_queue_more_pdf">+ Thêm</span>
+                      </button>
                       <button id="btn-cancel-scan" type="button" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-white hover:bg-red-50 text-slate-600 hover:text-error border border-slate-200 hover:border-red-200 transition flex items-center gap-0.5">
                         <span class="material-symbols-outlined text-[13px]" data-icon="close" aria-hidden="true"></span>
                         <span data-i18n="btn_cancel">Hủy</span>
@@ -176,7 +180,7 @@
                 </div>
                 <div id="scan-step-2" class="flex items-center gap-1.5 text-outline transition-colors">
                   <span class="material-symbols-outlined text-[15px]" data-icon="radio_button_unchecked" aria-hidden="true"></span>
-                  <span class="truncate" data-i18n="scan_step_2">2. Phân tích cấu trúc và chấm điểm</span>
+                  <span id="scan-step-2-label" class="truncate" data-i18n="scan_step_2">2. Phân tích cấu trúc và chấm điểm</span>
                 </div>
 
               </div>
