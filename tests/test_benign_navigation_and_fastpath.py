@@ -10,6 +10,7 @@ import torch
 
 from malpdf.cdr.engine import PDFDisarmer
 from malpdf.cdr.fixtures import load_real_benign_bytes
+from malpdf.scanner.ai_explainer import AIThreatExplainer
 from malpdf.scanner.forensic import (
     _reconcile_semantic_verdict,
     reconcile_taxonomy_observations,
@@ -358,3 +359,47 @@ def test_packed_non_security_tokens_do_not_inflate_recovery(engines):
         observations = {}
         assert reconcile_taxonomy_observations(observations, data, "MALICIOUS") == set()
         assert observations["structural_parser_evasion"] is None
+
+
+def test_passive_embedded_files_do_not_flag_threat_node_or_explainer(engines):
+    def edit(pdf):
+        mathml_stream = pdf.make_stream(b"<math xmlns='http://www.w3.org/1998/Math/MathML'><mi>x</mi></math>")
+        mathml_stream["/Type"] = pikepdf.Name("/EmbeddedFile")
+        mathml_stream["/Subtype"] = pikepdf.Name("/application#2Fmathml+xml")
+        fspec = pdf.make_indirect(
+            pikepdf.Dictionary(
+                {
+                    "/Type": pikepdf.Name("/Filespec"),
+                    "/F": "equation-1.xml",
+                    "/UF": "equation-1.xml",
+                    "/AFRelationship": pikepdf.Name("/Supplement"),
+                    "/EF": pikepdf.Dictionary({"/F": mathml_stream}),
+                }
+            )
+        )
+        pdf.Root["/Names"] = pikepdf.Dictionary(
+            {"/EmbeddedFiles": pikepdf.Dictionary({"/Names": pikepdf.Array(["equation-1.xml", fspec])})}
+        )
+
+    raw = _fixture(edit)
+    explainer = AIThreatExplainer()
+    for result in _scan_both(engines, raw, "BENIGN"):
+        _assert_clean_taxonomy(result)
+        assert result.forensic_dossier["attack_path_kind"] == "document_structure"
+        filespec_nodes = [n for n in result.graph_nodes if n.get("kind") == "filespec"]
+        assert len(filespec_nodes) == 1
+        assert filespec_nodes[0]["id"] == "filespec:embedded_files"
+        assert filespec_nodes[0]["is_threat_trigger"] is False
+        assert filespec_nodes[0].get("is_threat") is not True
+        assert filespec_nodes[0]["action_role"] == "passive_embedded_files"
+        assert not [n for n in result.graph_nodes if n.get("is_threat_trigger") or n.get("is_threat")]
+
+        payload = result.to_dict()
+        exp_vi = explainer.explain_threat(payload, lang="vi")
+        exp_en = explainer.explain_threat(payload, lang="en")
+        assert exp_vi["danger_level"] == "SAFE"
+        assert exp_en["danger_level"] == "SAFE"
+        assert "khóa kích hoạt" not in exp_vi["executive_summary"].lower()
+        assert "active trigger" not in exp_en["executive_summary"].lower()
+        qa_vi = explainer.answer_question(payload, "Tài liệu này có khóa kích hoạt nào không?", lang="vi")
+        assert "1 khóa kích hoạt" not in qa_vi.lower()

@@ -366,7 +366,7 @@ export function _describeGraphNodeVi(n) {
     nodeKind = "uri_link";
     borderHex = "#0284C7";
     nodeSize = 21;
-  } else if (n.action_role === "destination") {
+  } else if (n.action_role === "destination" || n.action_role === "benign_navigation") {
     title = en ? "Open Navigation Destination" : "Điều hướng khi mở tài liệu";
     subtitle = en ? "/OpenAction • Page destination" : "/OpenAction • Đích điều hướng";
     shortLabel = en ? "Navigation\n(/OpenAction)" : "Điều hướng\n(/OpenAction)";
@@ -378,6 +378,30 @@ export function _describeGraphNodeVi(n) {
     nodeKind = "uri_link";
     borderHex = "#0284C7";
     nodeSize = 23;
+  } else if ((kind === "filespec" || id.includes("embedded")) && !isThreat) {
+    title = en ? "Passive Embedded Files" : "Tệp đính kèm thụ động";
+    subtitle = en ? "/EmbeddedFiles • Verified passive data" : "/EmbeddedFiles • Dữ liệu nhúng thụ động";
+    shortLabel = en ? "Passive Files\n(/EmbeddedFiles)" : "Đính kèm thụ động\n(/EmbeddedFiles)";
+    badgeText = en ? "DATA" : "DỮ LIỆU";
+    roleVi = en ? "Passive Embedded Data (/EmbeddedFiles)" : "Dữ liệu đính kèm thụ động (/EmbeddedFiles)";
+    plainExplain = en
+      ? "Passive supplementary files embedded inside the PDF (such as Word MathML equation XML or LaTeX source attachments) with no automatic execution triggers."
+      : "Dữ liệu đính kèm thụ động bên trong PDF (như XML công thức toán do Word xuất hoặc tệp nguồn tài liệu) không kèm lệnh tự kích hoạt.";
+    nodeKind = "uri_link";
+    borderHex = "#0284C7";
+    nodeSize = 24;
+  } else if ((kind === "js" || kind === "script" || id.startsWith("script:")) && !isThreat) {
+    title = en ? "Verified Benign Form Script" : "Kịch bản biểu mẫu hợp lệ";
+    subtitle = en ? "/JS • Verified benign form helper" : "/JS • Hỗ trợ biểu mẫu hợp lệ";
+    shortLabel = en ? "Benign Script\n(/JS)" : "Mã biểu mẫu\n(/JS)";
+    badgeText = en ? "FORM" : "BIỂU MẪU";
+    roleVi = en ? "Verified Benign Form Script (/JS)" : "Kịch bản biểu mẫu đã xác minh (/JS)";
+    plainExplain = en
+      ? "Standard Acrobat form formatting or validation script verified free of dangerous execution behaviors."
+      : "Đoạn kịch bản định dạng hoặc kiểm tra biểu mẫu chuẩn đã được xác minh không chứa hành vi thực thi nguy hiểm.";
+    nodeKind = "uri_link";
+    borderHex = "#0284C7";
+    nodeSize = 24;
   } else if ((kind === "action" || id.startsWith("action:")) && !isThreat) {
     title = en ? "PDF Action" : "Hành động PDF";
     shortLabel = en ? "PDF Action" : "Hành động PDF";
@@ -515,7 +539,7 @@ export function _describeGraphNodeVi(n) {
   };
 }
 
-function _renderGraphFlowSummaryBar(mappedNodes) {
+function _renderGraphFlowSummaryBar(mappedNodes, totalDocPages = null) {
   const en = isEn();
   const stepsEl = document.getElementById("graph-flow-steps");
   const badgeEl = document.getElementById("graph-flow-summary-badge");
@@ -525,11 +549,21 @@ function _renderGraphFlowSummaryBar(mappedNodes) {
   const threatNodes = mappedNodes.filter((n) => n.desc?.isThreat);
   const pageNodes = mappedNodes.filter((n) => n.rawMeta && n.rawMeta.kind === "page");
   const streamNodes = mappedNodes.filter((n) => n.rawMeta && n.rawMeta.kind === "stream");
+  const docPagesCount =
+    Number.isFinite(totalDocPages) && totalDocPages > pageNodes.length ? totalDocPages : pageNodes.length;
+  const pageSummaryText =
+    docPagesCount > pageNodes.length && pageNodes.length > 0
+      ? en
+        ? `${docPagesCount} document pages (${pageNodes.length} in ≤200-node graph)`
+        : `${docPagesCount} trang tài liệu (${pageNodes.length} đỉnh trang trong đồ thị ≤200 đỉnh)`
+      : en
+        ? `${pageNodes.length} page node(s)`
+        : `${pageNodes.length} nút trang`;
 
   barEl.className = "mb-3 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 neu-well";
   badgeEl.textContent = en
-    ? `${pageNodes.length} page node(s) · ${streamNodes.length} content stream(s) · ${threatNodes.length} flagged object(s)`
-    : `${pageNodes.length} nút trang · ${streamNodes.length} nút nội dung · ${threatNodes.length} đối tượng có dấu hiệu tĩnh`;
+    ? `${pageSummaryText} · ${streamNodes.length} content stream(s) · ${threatNodes.length} flagged object(s)`
+    : `${pageSummaryText} · ${streamNodes.length} nút nội dung · ${threatNodes.length} đối tượng có dấu hiệu tĩnh`;
   badgeEl.className = "text-[11px] font-bold text-on-surface-variant";
   stepsEl.replaceChildren();
   if (threatNodes.length === 0) {
@@ -894,7 +928,8 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
     });
 
     currentMappedGraphNodes = allMapped;
-    _renderGraphFlowSummaryBar(allMapped);
+    const rawDocPages = Number(data.pages_count) || 0;
+    _renderGraphFlowSummaryBar(allMapped, rawDocPages);
 
     const nodeById = {};
     allMapped.forEach((item) => {
@@ -906,8 +941,9 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
     const pageItems = allMapped.filter(
       (item) => (item.rawMeta && item.rawMeta.kind === "page") || String(item.id).startsWith("page:"),
     );
+    const totalDocPages = Math.max(pageItems.length, rawDocPages);
     const maxVisiblePages = 4;
-    const shouldClusterPages = graphCompactPages && !graphThreatOnlyFilter && pageItems.length > maxVisiblePages;
+    const shouldClusterPages = graphCompactPages && !graphThreatOnlyFilter && totalDocPages > maxVisiblePages;
 
     const hiddenByClusterIds = new Set();
     let clusterNodeObj = null;
@@ -926,6 +962,7 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
 
       let clusteredPageCount = 0;
       let clusteredStreamCount = 0;
+      let visiblePageNodeCount = 0;
       const hiddenPageNums = [];
 
       allMapped.forEach((item) => {
@@ -937,6 +974,8 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
             hiddenPageNums.push(pIdx + 1);
           }
           if (item.rawMeta && item.rawMeta.kind === "stream") clusteredStreamCount++;
+        } else if (item.rawMeta && item.rawMeta.kind === "page") {
+          visiblePageNodeCount++;
         }
       });
 
@@ -948,11 +987,12 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
         }
       });
 
-      if (clusteredPageCount > 0) {
+      const displayCollapsedPages = Math.max(clusteredPageCount, totalDocPages - visiblePageNodeCount);
+      if (displayCollapsedPages > 0) {
         const en = isEn();
         hiddenPageNums.sort((a, b) => a - b);
-        const firstHidden = hiddenPageNums[0] || 4;
-        const lastHidden = hiddenPageNums[hiddenPageNums.length - 1] || pageItems.length;
+        const firstHidden = hiddenPageNums[0] || visiblePageNodeCount + 1;
+        const lastHidden = Math.max(hiddenPageNums[hiddenPageNums.length - 1] || pageItems.length, totalDocPages);
         const rangeText = en
           ? firstHidden === lastHidden
             ? `Page ${firstHidden}`
@@ -969,26 +1009,26 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
             : `Tr.${firstHidden} → ${lastHidden}`;
         const clusterDesc = {
           title: en
-            ? `Cluster of ${clusteredPageCount} collapsed pages`
-            : `Cụm ${clusteredPageCount} trang văn bản được gộp`,
+            ? `Cluster of ${displayCollapsedPages} collapsed pages`
+            : `Cụm ${displayCollapsedPages} trang văn bản được gộp`,
           subtitle: en ? `${rangeText} • Collapsed for readability` : `${rangeText} • Đã thu gọn để sơ đồ dễ quan sát`,
           shortLabel: en
-            ? `+${clusteredPageCount} More Pages\n(${shortRangeText})`
-            : `+${clusteredPageCount} Trang khác\n(${shortRangeText})`,
-          badgeText: `+${clusteredPageCount}`,
+            ? `+${displayCollapsedPages} More Pages\n(${shortRangeText})`
+            : `+${displayCollapsedPages} Trang khác\n(${shortRangeText})`,
+          badgeText: `+${displayCollapsedPages}`,
           roleVi: en
-            ? `Cluster of ${clusteredPageCount} pages & ${clusteredStreamCount} content stream(s)`
-            : `Cụm ${clusteredPageCount} trang văn bản & ${clusteredStreamCount} luồng nội dung`,
+            ? `Cluster of ${displayCollapsedPages} pages & ${clusteredStreamCount} content stream(s)`
+            : `Cụm ${displayCollapsedPages} trang văn bản & ${clusteredStreamCount} luồng nội dung`,
           plainExplain: en
-            ? `This PDF has ${pageItems.length} pages. ${clusteredPageCount} pages without active triggers (${rangeText}) were collapsed into this cluster. Disable "Compact multi-page tree" to inspect all ${allMapped.length} objects.`
-            : `Tài liệu PDF này có ${pageItems.length} trang. Hệ thống đã gộp tạm ${clusteredPageCount} trang (${rangeText}) không chứa dấu hiệu kích hoạt vào nút này. Bạn có thể tắt "Thu gọn tệp nhiều trang" để hiển thị đủ ${allMapped.length} thành phần.`,
+            ? `This PDF has ${totalDocPages} pages. ${displayCollapsedPages} pages without active triggers (${rangeText}) are grouped into this cluster for readability (the ≤200-node model graph sampled ${allMapped.length} priority objects from /Catalog).`
+            : `Tài liệu PDF này có ${totalDocPages} trang. Hệ thống đã gộp tạm ${displayCollapsedPages} trang (${rangeText}) không chứa dấu hiệu kích hoạt vào cụm này để dễ quan sát (đồ thị mô hình ≤200 đỉnh giữ ${allMapped.length} thành phần ưu tiên từ /Catalog).`,
           isThreat: false,
           isUriLink: false,
           isCluster: true,
           nodeKind: "cluster",
           borderHex: "#0D9488",
           nodeSize: 31,
-          imageUri: _createTechnicalNodeSvgUri("cluster", `+${clusteredPageCount}`),
+          imageUri: _createTechnicalNodeSvgUri("cluster", `+${displayCollapsedPages}`),
           fontObj: {
             color: "#065F46",
             face: "Inter, sans-serif",
@@ -1021,8 +1061,8 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
             entropy: null,
             saliency: null,
             snippet: en
-              ? `Collapsed ${clusteredPageCount} document pages (Page 4 -> Page ${pageItems.length}) and ${clusteredStreamCount} content streams (/Contents).`
-              : `Đã gộp gọn ${clusteredPageCount} trang văn bản (Trang 4 -> Trang ${pageItems.length}) và ${clusteredStreamCount} luồng nội dung (/Contents).`,
+              ? `Collapsed ${displayCollapsedPages} document pages (Page ${firstHidden} -> Page ${lastHidden}) and ${clusteredStreamCount} sampled content streams (/Contents).`
+              : `Đã gộp gọn ${displayCollapsedPages} trang văn bản (Trang ${firstHidden} -> Trang ${lastHidden}) và ${clusteredStreamCount} luồng nội dung trong đồ thị (/Contents).`,
           },
           desc: clusterDesc,
         };
@@ -1066,10 +1106,11 @@ export function initDAGGraph(data, { preserveAblation = false } = {}) {
       !graphThreatOnlyFilter &&
       clusterNodeObj &&
       visibleIds.has("pages:root") &&
-      rawEdges.some(
-        (edge) =>
-          edge.from === "pages:root" && hiddenByClusterIds.has(edge.to) && nodeById[edge.to]?.rawMeta.kind === "page",
-      )
+      (totalDocPages > pageItems.length ||
+        rawEdges.some(
+          (edge) =>
+            edge.from === "pages:root" && hiddenByClusterIds.has(edge.to) && nodeById[edge.to]?.rawMeta.kind === "page",
+        ))
     ) {
       edgesArray.push({
         from: "pages:root",

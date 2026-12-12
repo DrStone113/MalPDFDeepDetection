@@ -2227,10 +2227,11 @@ class ForensicAttributionEngine:
         threat_triggers = [
             t
             for t in triggers
-            if t.get("action_role") != "verified_benign_js"
+            if t.get("action_role") not in {"verified_benign_js", "passive_embedded_files"}
             and (
                 t.get("is_threat_trigger")
-                or t.get("kind") in ("script", "filespec")
+                or t.get("kind") == "script"
+                or (t.get("kind") == "filespec" and t.get("action_role") != "passive_embedded_files")
                 or t.get("object_id") in script_parents
             )
         ]

@@ -1433,3 +1433,125 @@ const measure = (id) => {
     assert c_res["nativeReveal"]["time"]["height"] > 0
     assert c_res["nativeReveal"]["comp"]["hiddenAttr"] == "until-found"
     assert c_res["nativeReveal"]["comp"]["height"] == 0
+
+
+def test_graph_passive_embedded_files_and_true_document_page_count(tmp_path: Path) -> None:
+    probe = r"""
+import { appState, loadOptionalScript } from "/assets/dashboard-core.js";
+import { _describeGraphNodeVi, collectThreatBranchNodeIds, initDAGGraph } from "/assets/dashboard-graph.js";
+
+const root = document.documentElement;
+(async () => {
+  try {
+    await loadOptionalScript("/assets/vis-network-10.1.5.min.js");
+    const passiveNode = {
+      id: "filespec:embedded_files",
+      kind: "filespec",
+      is_threat_trigger: false,
+      is_threat: false,
+      action_role: "passive_embedded_files",
+    };
+    const activeThreatFilespec = {
+      id: "filespec:embedded_files",
+      kind: "filespec",
+      is_threat_trigger: true,
+      is_threat: true,
+    };
+
+    appState.lang = "vi";
+    const descPassiveVi = _describeGraphNodeVi(passiveNode);
+    const descActiveVi = _describeGraphNodeVi(activeThreatFilespec);
+
+    appState.lang = "en";
+    const descPassiveEn = _describeGraphNodeVi(passiveNode);
+
+    appState.lang = "vi";
+    const nodes = [
+      { id: "catalog:root", kind: "catalog", is_threat_trigger: false },
+      { id: "pages:root", kind: "pages", is_threat_trigger: false },
+      passiveNode,
+    ];
+    const edges = [
+      { source: "catalog:root", target: "pages:root", relation: "pages" },
+      { source: "catalog:root", target: "filespec:embedded_files", relation: "filespec" },
+    ];
+    for (let i = 0; i < 29; i += 1) {
+      nodes.push({ id: `page:${i}`, kind: "page", is_threat_trigger: false });
+      edges.push({ source: "pages:root", target: `page:${i}`, relation: "page" });
+    }
+    const scanData = {
+      verdict: "BENIGN",
+      pages_count: 97,
+      graph_nodes: nodes,
+      graph_edges: edges,
+    };
+    appState.currentScanResult = scanData;
+    appState.activeTab = "graph";
+    initDAGGraph(scanData);
+
+    const flowStepsVi = document.getElementById("graph-flow-steps")?.textContent || "";
+    const flowBadgeVi = document.getElementById("graph-flow-summary-badge")?.textContent || "";
+    document.getElementById("vis-container")?.scrollIntoView();
+
+    // Click cluster indicator check via rendered DOM & mapped threat branch check
+    const mapped = nodes.map((n) => ({ id: n.id, desc: _describeGraphNodeVi(n) }));
+    const threatBranchSize = collectThreatBranchNodeIds(
+      mapped,
+      edges.map((e) => ({ from: e.source, to: e.target })),
+    ).size;
+
+    appState.lang = "en";
+    initDAGGraph(scanData);
+    const flowStepsEn = document.getElementById("graph-flow-steps")?.textContent || "";
+    const flowBadgeEn = document.getElementById("graph-flow-summary-badge")?.textContent || "";
+
+    root.dataset.graphAudit = JSON.stringify({
+      passiveViIsThreat: descPassiveVi.isThreat,
+      passiveViBorder: descPassiveVi.borderHex,
+      passiveViTitle: descPassiveVi.title,
+      passiveViBadge: descPassiveVi.badgeText,
+      passiveEnIsThreat: descPassiveEn.isThreat,
+      passiveEnTitle: descPassiveEn.title,
+      activeViIsThreat: descActiveVi.isThreat,
+      activeViBorder: descActiveVi.borderHex,
+      threatBranchSize,
+      flowStepsVi,
+      flowBadgeVi,
+      flowStepsEn,
+      flowBadgeEn,
+    });
+  } catch (err) {
+    root.dataset.runtimeError = String(err?.stack || err);
+  }
+})();
+"""
+    server, _ = _serve_bilingual_harness(probe)
+    try:
+        port = server.server_address[1]
+        attrs = _browser_attributes(
+            tmp_path,
+            url=f"http://127.0.0.1:{port}/",
+            extra_args=["--window-size=390,844", "--force-prefers-reduced-motion"],
+            virtual_time_budget=15000,
+            profile_name="graph-passive-ef-97p",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert "data-runtime-error" not in attrs, attrs.get("data-runtime-error")
+    res = json.loads(attrs["data-graph-audit"])
+    assert res["passiveViIsThreat"] is False
+    assert res["passiveViBorder"] == "#0284C7"
+    assert "thụ động" in res["passiveViTitle"].lower()
+    assert res["passiveViBadge"] == "DỮ LIỆU"
+    assert res["passiveEnIsThreat"] is False
+    assert "passive" in res["passiveEnTitle"].lower()
+    assert res["activeViIsThreat"] is True
+    assert res["activeViBorder"] == "#BE123C"
+    assert res["threatBranchSize"] == 0
+    assert "97 trang tài liệu" in res["flowBadgeVi"]
+    assert "0 đối tượng có dấu hiệu tĩnh" in res["flowBadgeVi"]
+    assert "Không ghi nhận đối tượng kích hoạt" in res["flowStepsVi"]
+    assert "97 document pages" in res["flowBadgeEn"]
+    assert "0 flagged object(s)" in res["flowBadgeEn"]

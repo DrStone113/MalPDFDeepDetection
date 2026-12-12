@@ -1235,6 +1235,22 @@ def _mask_verified_filtered_streams(
     return b" ".join(chunks)
 
 
+_CRLF_BYTE_RE = re.compile(rb"[\r\n]")
+_LIT_ESCAPE_OR_PAREN_RE = re.compile(rb"[\\()]")
+_PDF_DELIM_CHAR_RE = re.compile(rb"[ \t\r\n\x00\x0c()<>[\]{}/%]")
+_SYNTAX_HEX_JUMP_RE = re.compile(
+    rb"[%(<]|/[^ \t\r\n\x00\x0c()<>[\]{}/%]*#[^ \t\r\n\x00\x0c()<>[\]{}/%]*|/?stream(?=[ \t\r\n])"
+)
+_NON_STREAM_DELIM_JUMP_RE = re.compile(
+    rb"[%(<]|/(?:JS|JavaScript|AA|OpenAction|Acroform|URI|XFA|Launch)[^ \t\r\n\x00\x0c()<>[\]{}/%]+|/?stream(?=[ \t\r\n])"
+)
+_EXACT_SYNTAX_TOKEN_RE = re.compile(
+    rb"/(JS|JavaScript|AA|OpenAction|AcroForm|Acroform|URI|XFA|Launch|EmbeddedFiles?|JBIG2Decode|JB2|RichMedia|Encrypt|ObjStm)(?=[ \t\r\n\x00\x0c()<>[\]{}/%]|$)"
+)
+_OBJSTM_BALANCED_JUMP_RE = re.compile(rb"[%()<>[\]]")
+_INVALID_HEX_STR_BYTE_RE = re.compile(rb"[^0-9A-Fa-f\x00\t\n\x0c\r ]")
+
+
 def _scan_syntax_hex_escaped_triggers(
     pdf_bytes: bytes,
     *,
@@ -1252,12 +1268,15 @@ def _scan_syntax_hex_escaped_triggers(
     n = len(pdf_bytes)
     i = 0
     while i < n:
+        m_jump = _SYNTAX_HEX_JUMP_RE.search(pdf_bytes, i)
+        if m_jump is None:
+            break
+        i = m_jump.start()
         ch = pdf_bytes[i]
         if ch == 0x25:  # '%' comment
             c_start = i
-            j = i + 1
-            while j < n and pdf_bytes[j] not in (0x0A, 0x0D):
-                j += 1
+            m_nl = _CRLF_BYTE_RE.search(pdf_bytes, i + 1)
+            j = m_nl.start() if m_nl is not None else n
             c_span = pdf_bytes[i + 1 : j]
             smug_hits: set[str] = set()
             if b"#" in c_span and _XREF_OBJ_HEADER_RE.search(c_span):
@@ -1276,13 +1295,18 @@ def _scan_syntax_hex_escaped_triggers(
             depth = 1
             i += 1
             while i < n and depth > 0:
+                m_lit = _LIT_ESCAPE_OR_PAREN_RE.search(pdf_bytes, i)
+                if m_lit is None:
+                    i = n
+                    break
+                i = m_lit.start()
                 b = pdf_bytes[i]
                 if b == 0x5C:
                     i += 2
                     continue
                 if b == 0x28:
                     depth += 1
-                elif b == 0x29:
+                else:
                     depth -= 1
                 i += 1
             l_span = pdf_bytes[lit_start : max(lit_start, i - 1)]
@@ -1405,10 +1429,8 @@ def _scan_syntax_hex_escaped_triggers(
             skipped_streams += 1
             i = end_s + 9
             chunk_start = end_s
-        elif ch == 0x2F:  # '/' PDF Name
-            j = i + 1
-            while j < n and pdf_bytes[j] not in _PDF_DELIM_BYTES:
-                j += 1
+        elif ch == 0x2F:  # '/' PDF Name (with '#' or '/stream')
+            j = m_jump.end()
             raw_name = pdf_bytes[i + 1 : j]
             i = j
             if b"#" in raw_name:
@@ -2213,7 +2235,11 @@ def _analyze_phishing(
                 item["sources"] = sorted(srcs)
                 if uri_source_priority("qr_image") > uri_source_priority(str(item.get("source") or "pdf_action")):
                     item["source"] = "qr_image"
-    overlay_pages = {item["page_index"] for item in uris if item["rect_area"] >= IMAGE_LURE_MIN_AREA}
+    overlay_pages = {
+        item["page_index"]
+        for item in uris
+        if item["rect_area"] >= IMAGE_LURE_MIN_AREA and is_untrusted_http_uri(item["uri"])
+    }
     texts = {}
     has_lure_eligible_uri = any(
         is_untrusted_http_uri(item["uri"]) or not is_allowlisted_uri(item["uri"]) for item in uris
@@ -2436,11 +2462,14 @@ def _has_strict_balanced_objstm_delimiters(body: bytes) -> bool:
     dict_depth = 0
     arr_depth = 0
     while i < n:
+        m_jump = _OBJSTM_BALANCED_JUMP_RE.search(body, i)
+        if m_jump is None:
+            break
+        i = m_jump.start()
         ch = body[i]
         if ch == 0x25:
-            j = i + 1
-            while j < n and body[j] not in (0x0A, 0x0D):
-                j += 1
+            m_nl = _CRLF_BYTE_RE.search(body, i + 1)
+            j = m_nl.start() if m_nl is not None else n
             if b"endobj" in body[i:j] or b"endstream" in body[i:j]:
                 return False
             i = j + 1
@@ -2448,13 +2477,17 @@ def _has_strict_balanced_objstm_delimiters(body: bytes) -> bool:
             depth = 1
             i += 1
             while i < n and depth > 0:
+                m_lit = _LIT_ESCAPE_OR_PAREN_RE.search(body, i)
+                if m_lit is None:
+                    return False
+                i = m_lit.start()
                 b = body[i]
                 if b == 0x5C:
                     i += 2
                     continue
                 if b == 0x28:
                     depth += 1
-                elif b == 0x29:
+                else:
                     depth -= 1
                 i += 1
             if depth != 0:
@@ -2467,7 +2500,7 @@ def _has_strict_balanced_objstm_delimiters(body: bytes) -> bool:
                 i += 2
                 continue
             j = body.find(b">", i + 1)
-            if j == -1 or not set(body[i + 1 : j]).issubset(_HEX_STRING_VALID_BYTES):
+            if j == -1 or _INVALID_HEX_STR_BYTE_RE.search(body, i + 1, j) is not None:
                 return False
             i = j + 1
         elif ch == 0x3E:
@@ -2491,47 +2524,30 @@ def _has_strict_balanced_objstm_delimiters(body: bytes) -> bool:
     return dict_depth == 0 and arr_depth == 0
 
 
+_EXACT_SYNTAX_TOKEN_CANON: dict[bytes, str] = {
+    b"JS": "JS",
+    b"JavaScript": "JavaScript",
+    b"AA": "AA",
+    b"OpenAction": "OpenAction",
+    b"AcroForm": "AcroForm",
+    b"Acroform": "Acroform",
+    b"URI": "URI",
+    b"XFA": "XFA",
+    b"Launch": "Launch",
+    b"EmbeddedFile": "EmbeddedFile",
+    b"EmbeddedFiles": "EmbeddedFile",
+    b"JBIG2Decode": "JBIG2Decode",
+    b"JB2": "JBIG2Decode",
+    b"RichMedia": "RichMedia",
+    b"Encrypt": "Encrypt",
+    b"ObjStm": "ObjStm",
+}
+
+
 def _count_exact_syntax_tokens(syntax_bytes: bytes) -> dict[str, int]:
     exact: Counter[str] = Counter()
-    n = len(syntax_bytes)
-    i = 0
-    while i < n:
-        if syntax_bytes[i] == 0x2F:
-            j = i + 1
-            while j < n and syntax_bytes[j] not in _PDF_DELIM_BYTES:
-                j += 1
-            tok_bytes = syntax_bytes[i:j]
-            i = j
-            if tok_bytes == b"/JS":
-                exact["JS"] += 1
-            elif tok_bytes == b"/JavaScript":
-                exact["JavaScript"] += 1
-            elif tok_bytes == b"/AA":
-                exact["AA"] += 1
-            elif tok_bytes == b"/OpenAction":
-                exact["OpenAction"] += 1
-            elif tok_bytes == b"/AcroForm":
-                exact["AcroForm"] += 1
-            elif tok_bytes == b"/Acroform":
-                exact["Acroform"] += 1
-            elif tok_bytes == b"/URI":
-                exact["URI"] += 1
-            elif tok_bytes == b"/XFA":
-                exact["XFA"] += 1
-            elif tok_bytes == b"/Launch":
-                exact["Launch"] += 1
-            elif tok_bytes in (b"/EmbeddedFile", b"/EmbeddedFiles"):
-                exact["EmbeddedFile"] += 1
-            elif tok_bytes in (b"/JBIG2Decode", b"/JB2"):
-                exact["JBIG2Decode"] += 1
-            elif tok_bytes == b"/RichMedia":
-                exact["RichMedia"] += 1
-            elif tok_bytes == b"/Encrypt":
-                exact["Encrypt"] += 1
-            elif tok_bytes == b"/ObjStm":
-                exact["ObjStm"] += 1
-        else:
-            i += 1
+    for m in _EXACT_SYNTAX_TOKEN_RE.finditer(syntax_bytes):
+        exact[_EXACT_SYNTAX_TOKEN_CANON[m.group(1)]] += 1
     return dict(exact)
 
 
@@ -2558,11 +2574,14 @@ def _non_stream_literal_delimiters(
     has_smuggled_stream_obj = False
     xmp_totals: Counter[str] = Counter()
     while i < n:
+        m_jump = _NON_STREAM_DELIM_JUMP_RE.search(raw_pdf_bytes, i)
+        if m_jump is None:
+            break
+        i = m_jump.start()
         ch = raw_pdf_bytes[i]
         if ch == 0x25:  # '%' comment — single forward scan to CR or LF
-            j = i + 1
-            while j < n and raw_pdf_bytes[j] not in (0x0A, 0x0D):
-                j += 1
+            m_nl = _CRLF_BYTE_RE.search(raw_pdf_bytes, i + 1)
+            j = m_nl.start() if m_nl is not None else n
             seg = raw_pdf_bytes[i:j]
             if b"endobj" in seg or b"endstream" in seg:
                 return None
@@ -2577,13 +2596,17 @@ def _non_stream_literal_delimiters(
             depth = 1
             i += 1
             while i < n and depth > 0:
+                m_lit = _LIT_ESCAPE_OR_PAREN_RE.search(raw_pdf_bytes, i)
+                if m_lit is None:
+                    return None
+                i = m_lit.start()
                 b = raw_pdf_bytes[i]
                 if b == 0x5C:
                     i += 2
                     continue
                 if b == 0x28:
                     depth += 1
-                elif b == 0x29:
+                else:
                     depth -= 1
                 i += 1
             if depth != 0:
@@ -2596,10 +2619,8 @@ def _non_stream_literal_delimiters(
             if b"stream" in seg:
                 lit_hits["stream"] += seg.count(b"stream")
             _accumulate_span_token_collisions(seg, lit_hits)
-        elif ch == 0x2F:  # '/' PDF Name token outside comments/strings/streams
-            j = i + 1
-            while j < n and raw_pdf_bytes[j] not in _PDF_DELIM_BYTES:
-                j += 1
+        elif ch == 0x2F:  # '/' prefix-collision PDF Name token or '/stream'
+            j = m_jump.end()
             name_span = raw_pdf_bytes[i:j]
             i = j
             if b"#" not in name_span:
@@ -2611,7 +2632,7 @@ def _non_stream_literal_delimiters(
                 i += 2
                 continue
             j = raw_pdf_bytes.find(b">", i + 1)
-            if j == -1 or not set(raw_pdf_bytes[i + 1 : j]).issubset(_HEX_STRING_VALID_BYTES):
+            if j == -1 or _INVALID_HEX_STR_BYTE_RE.search(raw_pdf_bytes, i + 1, j) is not None:
                 return None
             i = j + 1
         elif ch == 0x3E and i + 1 < n and raw_pdf_bytes[i + 1] == 0x3E:
@@ -3468,7 +3489,7 @@ def _verify_passive_embedded_files(
             else:
                 total_direct_embedded_streams += 1
         if isinstance(cur, pikepdf.Array):
-            pending.extend(item for item in cur if isinstance(item, _PDF_CONTAINERS))
+            pending.extend(item for item in cur if isinstance(item, _PDF_CONTAINERS) and not item.is_indirect)
         else:
             cur_keys = set(cur.keys())
             if (
@@ -3488,7 +3509,9 @@ def _verify_passive_embedded_files(
                     add_filespec(af_item)
             if "/EF" in cur:
                 add_filespec(cur)
-            pending.extend(child for child in cur.values() if isinstance(child, _PDF_CONTAINERS))
+            pending.extend(
+                child for child in cur.values() if isinstance(child, _PDF_CONTAINERS) and not child.is_indirect
+            )
 
     if not ef_filespecs:
         return not all_embedded_stream_objgens and total_direct_embedded_streams == 0
@@ -5277,6 +5300,11 @@ class InstantPDFIngestion:
                 if rec.get("action_type") == "/Launch":
                     rec["is_threat_trigger"] = False
                     rec["action_role"] = "passive_companion_launch"
+        if structural_audit.get("verified_passive_embedded_files") is True and "/FileAttachment" not in non_js_triggers:
+            for rec in records:
+                if rec.get("kind") == "filespec":
+                    rec["is_threat_trigger"] = False
+                    rec["action_role"] = "passive_embedded_files"
 
         pre_ingest = {
             "raw_records": records,

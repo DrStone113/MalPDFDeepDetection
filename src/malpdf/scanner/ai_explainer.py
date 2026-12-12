@@ -169,6 +169,7 @@ _SCORE_SOURCE_VI = {
     "policy_fusion": "kết hợp điểm mô hình và dấu hiệu tĩnh",
     "password_locked_policy": "chính sách xử lý tệp khóa mật khẩu",
     "threat_intel_blocklist": "danh sách chặn thông tin mối đe dọa ngoại tuyến",
+    "tier2_9router_semantic_triage": "thẩm định ngữ nghĩa tầng 2 (OCR tĩnh + 9Router)",
     "anti_padding_subgraph_reconciliation": "chấm lại trên đồ thị con",
     "ast_semantic_calibration": "chấm đối chứng JavaScript đã xác minh",
     "navigation_semantic_calibration": "chấm đối chứng điều hướng đã xác minh",
@@ -178,6 +179,7 @@ _SCORE_SOURCE_EN = {
     "policy_fusion": "model score combined with static evidence",
     "password_locked_policy": "password-locked PDF policy",
     "threat_intel_blocklist": "offline threat-intel blocklist",
+    "tier2_9router_semantic_triage": "Tier-2 static visual/OCR + 9Router semantic triage",
     "anti_padding_subgraph_reconciliation": "anti-padding subgraph rescoring",
     "ast_semantic_calibration": "verified JavaScript semantic calibration",
     "navigation_semantic_calibration": "verified navigation semantic calibration",
@@ -211,6 +213,31 @@ def _inspection_findings(dossier: dict[str, Any], taxonomy: dict[str, Any], lang
             if lang == "en"
             else f"Đối chiếu bộ phân tích PDF phát hiện {joined_anom}."
         )
+    tier2 = dossier.get("tier2_semantic_triage") or {}
+    if isinstance(tier2, dict) and tier2.get("escalated"):
+        t2_verdict = str(tier2.get("triage_verdict") or "UNKNOWN")
+        t2_cat = str(tier2.get("threat_category") or "")
+        t2_rat = str(tier2.get("rationale") or "").strip()
+        vis = dossier.get("visual_ocr_analysis") or {}
+        ocr_note = f" (OCR extracted {int(vis.get('ocr_text_chars') or 0)} chars)" if vis.get("ocr_performed") else ""
+        if lang == "en":
+            msg = f"Tier-2 static visual/OCR + 9Router semantic triage returned {t2_verdict}"
+            if t2_cat and t2_cat != "benign_document":
+                msg += f" [{t2_cat}]"
+            msg += f"{ocr_note}."
+            if t2_rat:
+                msg += f" {t2_rat}"
+            details.append(msg)
+        else:
+            msg = f"Thẩm định ngữ nghĩa tầng 2 (OCR tĩnh + 9Router) kết luận {t2_verdict}"
+            if t2_cat and t2_cat != "benign_document":
+                msg += f" [{t2_cat}]"
+            if vis.get("ocr_performed"):
+                msg += f" (OCR trích xuất {int(vis.get('ocr_text_chars') or 0)} ký tự)"
+            msg += "."
+            if t2_rat:
+                msg += f" {t2_rat}"
+            details.append(msg)
     return details
 
 
@@ -316,8 +343,12 @@ class AIThreatExplainer:
         triggers = [
             t
             for t in all_triggers
-            if t.get("action_role") != "verified_benign_js"
-            and (t.get("is_threat_trigger") or t.get("kind") in ("script", "filespec"))
+            if t.get("action_role") not in {"verified_benign_js", "passive_embedded_files"}
+            and (
+                t.get("is_threat_trigger")
+                or t.get("kind") == "script"
+                or (t.get("kind") == "filespec" and t.get("action_role") != "passive_embedded_files")
+            )
         ]
         scripts = dossier.get("threat_scripts", []) or dossier.get("script_findings", []) or []
         attack_path_str = dossier.get("attack_path_string") or " -> ".join(dossier.get("attack_path") or [])
@@ -424,6 +455,18 @@ class AIThreatExplainer:
             "scripts": script_summaries,
             "mitre_attack": mitre_list,
             "cdr_sanitization": cdr_summary,
+            "tier2_semantic_triage": (
+                {
+                    "escalated": bool((dossier.get("tier2_semantic_triage") or {}).get("escalated")),
+                    "triage_verdict": (dossier.get("tier2_semantic_triage") or {}).get("triage_verdict"),
+                    "threat_category": (dossier.get("tier2_semantic_triage") or {}).get("threat_category"),
+                    "triage_confidence": (dossier.get("tier2_semantic_triage") or {}).get("triage_confidence"),
+                    "rationale": (dossier.get("tier2_semantic_triage") or {}).get("rationale"),
+                    "ocr_performed": bool((dossier.get("visual_ocr_analysis") or {}).get("ocr_performed")),
+                }
+                if isinstance(dossier.get("tier2_semantic_triage"), dict)
+                else None
+            ),
         }
         if en:
             ctx["language"] = "en"
@@ -472,8 +515,12 @@ class AIThreatExplainer:
         triggers = [
             t
             for t in all_triggers
-            if t.get("action_role") != "verified_benign_js"
-            and (t.get("is_threat_trigger") or t.get("kind") in ("script", "filespec"))
+            if t.get("action_role") not in {"verified_benign_js", "passive_embedded_files"}
+            and (
+                t.get("is_threat_trigger")
+                or t.get("kind") == "script"
+                or (t.get("kind") == "filespec" and t.get("action_role") != "passive_embedded_files")
+            )
         ]
         scripts = dossier.get("threat_scripts", []) or dossier.get("script_findings", []) or []
         intent_summary = _verified_js_summary(dossier, verdict, lang=norm_lang)
@@ -925,7 +972,16 @@ class AIThreatExplainer:
         dossier = scan_result.get("forensic_dossier", {}) or {}
         taxonomy = scan_result.get("threat_taxonomy") or dossier.get("threat_taxonomy") or {}
         all_triggers = dossier.get("trigger_objects", []) or dossier.get("suspicious_triggers", []) or []
-        triggers = [t for t in all_triggers if t.get("is_threat_trigger") or t.get("kind") in ("script", "filespec")]
+        triggers = [
+            t
+            for t in all_triggers
+            if t.get("action_role") not in {"verified_benign_js", "passive_embedded_files"}
+            and (
+                t.get("is_threat_trigger")
+                or t.get("kind") == "script"
+                or (t.get("kind") == "filespec" and t.get("action_role") != "passive_embedded_files")
+            )
+        ]
         scripts = dossier.get("threat_scripts", []) or dossier.get("script_findings", []) or []
         attack_path = dossier.get("attack_path_string") or " -> ".join(dossier.get("attack_path") or [])
         modality = dossier.get("modality_breakdown") or {}

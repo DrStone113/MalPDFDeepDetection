@@ -381,6 +381,11 @@ def collate_v4_numpy_feed(
     ir_batch[:, 13] = 1.0
     ir_active = np.zeros((bsz, 1), dtype=np.float32)
 
+    cached_topo_key: tuple[int, bytes, bytes, bytes, bytes] | None = None
+    cached_topo_vals: (
+        tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None
+    ) = None
+
     for b_i, g in enumerate(graphs_batch):
         if g is None or len(g[0]) == 0:
             continue
@@ -388,7 +393,26 @@ def collate_v4_numpy_feed(
         n = int(len(nx))
         if n == 0:
             continue
-        spd, direct_rel, rd, sd = compute_dag_structural_encodings(n, nt, es, ed, er)
+        topo_key = (n, nt.tobytes(), es.tobytes(), ed.tobytes(), er.tobytes())
+        if topo_key == cached_topo_key and cached_topo_vals is not None:
+            spd, direct_rel, rd, sd, log_out_deg, log_in_deg, sum_12_vec = cached_topo_vals
+        else:
+            spd, direct_rel, rd, sd = compute_dag_structural_encodings(n, nt, es, ed, er)
+            valid_pair = (es >= 0) & (es < n) & (ed >= 0) & (ed < n) if len(es) > 0 else np.zeros((0,), dtype=bool)
+            v_es = es[valid_pair] if valid_pair.any() else np.zeros((0,), dtype=np.int64)
+            v_ed = ed[valid_pair] if valid_pair.any() else np.zeros((0,), dtype=np.int64)
+            out_deg = np.bincount(v_es, minlength=n).astype(np.float32) if len(v_es) > 0 else np.zeros(n, np.float32)
+            in_deg = np.bincount(v_ed, minlength=n).astype(np.float32) if len(v_ed) > 0 else np.zeros(n, np.float32)
+            log_out_deg = np.log1p(out_deg)
+            log_in_deg = np.log1p(in_deg)
+            type_cnts = np.bincount(np.clip(nt, 0, NUM_NODE_TYPES - 1), minlength=NUM_NODE_TYPES).astype(np.float32)
+            orphan_cnt = float(((out_deg + in_deg) == 0.0).sum())
+            sum_12_vec = np.log1p(
+                np.array([*type_cnts.tolist(), float(n), float(len(v_es)), orphan_cnt], dtype=np.float32)
+            )
+            cached_topo_key = topo_key
+            cached_topo_vals = (spd, direct_rel, rd, sd, log_out_deg, log_in_deg, sum_12_vec)
+
         ir_vec, act = extract_single_graph_action_ir_np(nx, nt, es, ed, er, spd, rd, sd)
         ir_batch[b_i] = ir_vec
         ir_active[b_i, 0] = 1.0 if act else 0.0
@@ -400,19 +424,9 @@ def collate_v4_numpy_feed(
         rel_pad[b_i, :n, :n] = direct_rel
         rd_pad[b_i, :n] = rd
         sd_pad[b_i, :n] = sd
-
-        valid_pair = (es >= 0) & (es < n) & (ed >= 0) & (ed < n) if len(es) > 0 else np.zeros((0,), dtype=bool)
-        v_es = es[valid_pair] if valid_pair.any() else np.zeros((0,), dtype=np.int64)
-        v_ed = ed[valid_pair] if valid_pair.any() else np.zeros((0,), dtype=np.int64)
-        out_deg = np.bincount(v_es, minlength=n).astype(np.float32) if len(v_es) > 0 else np.zeros(n, np.float32)
-        in_deg = np.bincount(v_ed, minlength=n).astype(np.float32) if len(v_ed) > 0 else np.zeros(n, np.float32)
-        deg_pad[b_i, :n, 0] = np.log1p(out_deg)
-        deg_pad[b_i, :n, 1] = np.log1p(in_deg)
-        type_cnts = np.bincount(np.clip(nt, 0, NUM_NODE_TYPES - 1), minlength=NUM_NODE_TYPES).astype(np.float32)
-        orphan_cnt = float(((out_deg + in_deg) == 0.0).sum())
-        sum_12[b_i] = np.log1p(
-            np.array([*type_cnts.tolist(), float(n), float(len(v_es)), orphan_cnt], dtype=np.float32)
-        )
+        deg_pad[b_i, :n, 0] = log_out_deg
+        deg_pad[b_i, :n, 1] = log_in_deg
+        sum_12[b_i] = sum_12_vec
 
     feed: dict[str, np.ndarray] = {
         "tabular_features": np.ascontiguousarray(tab_batch, dtype=np.float32),
